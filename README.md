@@ -1,7 +1,140 @@
-只读根文件系统安全验证网关在部署 Linux `dm-verity` 分区镜像前，需要对原始二进制 Superblock、完整数据块区与多级加盐 Merkle 哈希树执行离线端到端完整性重算与参数安全审计，防止攻击者利用版本降级（Version 0 无加盐前后缀）、块大小越界、数据块数乘法溢出、篡改任意数据块或中间哈希树节点以及畸形 RS FEC（Forward Error Correction）偏移绕过完整性保护。请在当前仓库中实现一个可嵌入的 C++17 静态库（仅提供头文件与库接口，零第三方依赖，自行实现 SHA-256 与 SHA-512，`-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警编译）：
+# dm-verity Offline Integrity Verification Gateway
 
-1. **512 字节 `dm-verity` Superblock 严格解析与安全基线校验**：解析小端 8 字节签名 `"verity\0\0"`、`version`（强制要求 `version == 1`，拒绝已废弃易受长度扩展/混淆的 `version == 0`）、`hash_type == 1`、`uuid`、`algorithm`（仅允许 `"sha256"` 或 `"sha512"`，拒绝 `"md5"`/`"sha1"` 弱算法降级）、`data_block_size` 与 `hash_block_size`（均须为 512–65536 的 2 的幂次）、`data_blocks`（非零且 `data_blocks * data_block_size` 无 64 位溢出且严格匹配传入数据镜像大小）、`salt_size`（1–256 字节，生产策略拒绝 0 字节无盐配置）及 `salt` 字节。
-2. **多级 Merkle 哈希树精确层级几何计算与全树重算验证**：按 Linux 内核 `drivers/md/dm-verity-target.c` 精确公式计算每层哈希数（`hashes_per_block = hash_block_size / digest_size`，必须 `>= 2`）与各级块数（自底向上 Level 0 至顶层 Root Level），校验哈希树总块数乘以 `hash_block_size` 严格等于（或不超出）传入哈希镜像大小；严格按 `version == 1` 规范对每个块计算 `Hash(salt || block_bytes)`（每块内按 `hashes_per_block` 填充摘要，块尾不足部分以 `0x00` 填充至 `hash_block_size`，并校验实际镜像中块尾填充区必须全 0，拒绝在填充隙藏毒）；逐层向上比对哈希树镜像中的每一块，并最终计算 Root Digest 与外部钉扎的签名 Root Hash 逐字节比对。
-3. **随机单块验证路径与 FEC 参数越界审计**：除全树验证外，提供针对任意 `block_index` 的对数级 Merkle 路径独立验证接口（精确定位首个被篡改的层级、块号与字节偏移）；支持校验可选 FEC 元数据（`fec_blocks`、`fec_roots` 范围 2–24、`fec_start` 不与数据区/哈希树重叠且无 64 位溢出）。
+An embeddable, zero-dependency C++17 static library that performs offline,
+end-to-end integrity recomputation and parameter security auditing of Linux
+`dm-verity` partition images **before** a read-only root filesystem is
+deployed. SHA-256 and SHA-512 are implemented from scratch (FIPS 180-4); no
+third-party code is used.
 
-交付头文件、源码、构建配置与单元测试，覆盖单层与多层（3 级）SHA-256/SHA-512 合法 `dm-verity` 镜像构造与全树/单块验证、`version=0` 与 `sha1` 降级拦截、篡改单个数据字节与中间树节点精确定位、哈希块尾非零填充藏毒检测以及 `data_blocks * data_block_size` 溢出等攻防场景。
+## Threat model
+
+The gateway rejects images that attempt to bypass integrity protection via:
+
+- **Version downgrade** — only superblock `version == 1` (salted) is
+  accepted. The deprecated `version == 0` format is refused outright.
+- **Algorithm downgrade** — only `sha256` / `sha512` are allowed; `md5`,
+  `sha1` and any unknown algorithm are refused.
+- **Block-size abuse** — `data_block_size` / `hash_block_size` must be powers
+  of two in `[512, 65536]`, and `hashes_per_block >= 2`.
+- **Arithmetic overflow** — `data_blocks * data_block_size`, hash-level byte
+  sizes and FEC spans are checked for 64-bit overflow before multiplication.
+- **Data or tree tampering** — every block and every intermediate Merkle
+  node is recomputed as `Hash(salt || block_bytes)` and compared byte-for-byte.
+  The first mismatch is localized to level / tree block / slot / byte offset.
+- **Padding poison** — unused digest slots and the tail of every hash block
+  must be all zero; hidden bytes in padding gaps are detected.
+- **Malformed FEC** — RS roots must be in `[2, 24]`, the FEC region must not
+  overlap data/hash areas and must not overflow, and must provide enough
+  parity to cover the protected region.
+
+## Layout
+
+```
+include/dmverity/dm_verity.hpp   Public API (superblock, geometry, verify, FEC)
+include/dmverity/sha.hpp         Streaming SHA-256 / SHA-512 classes
+src/dm_verity.cpp                Parser, geometry, full/path verifier, FEC audit
+src/sha.cpp                      FIPS 180-4 hash implementations
+tests/                           Zero-dependency unit tests + image builder
+CMakeLists.txt                   Static library + CTest targets
+```
+
+## Building
+
+```sh
+cmake -S . -B build
+cmake --build build -j
+ctest --test-dir build --output-on-failure
+```
+
+The library and tests compile with
+`-std=c++17 -Wall -Wextra -Wconversion -Wsign-conversion -Wpedantic -Werror`
+and produce no warnings. The output is a single static archive
+`libdmverity.a` plus four test executables. Set `-DDMVERITY_BUILD_TESTS=OFF`
+to build only the library.
+
+## Public API
+
+### Superblock parsing and baseline audit
+
+```cpp
+dmverity::ParseResult r = dmverity::parse_superblock(raw_bytes, raw_size);
+if (r.error) { /* r.error.code / .message describe the rejection */ }
+const dmverity::Superblock& sb = r.superblock;
+const dmverity::TreeGeometry& geo = r.geometry;
+```
+
+The parser validates the `"verity\0\0"` magic, version, hash type, UUID,
+algorithm, both block sizes, `data_blocks`, salt policy (1–256 bytes; zero
+salt rejected by default) and trailing-residue padding. The canonical kernel
+superblock is 600 bytes; a 512-byte sector layout is accepted when the salt
+fits inside it.
+
+### Full-tree verification
+
+```cpp
+dmverity::DmvError e = dmverity::verify_image(
+    sb, geo, data_ptr, data_size, hash_ptr, hash_size, pinned_root_digest);
+```
+
+Geometry mirrors the kernel `verity_hash_at_level()` formula:
+
+- `hashes_per_block = hash_block_size / digest_size` (must be `>= 2`)
+- level 0 hashes all `data_blocks` data blocks and stores
+  `ceil(data_blocks / hashes_per_block)` hash blocks
+- each higher level hashes the blocks of the level below until one root block
+  remains
+
+Every block digest is `Hash(salt || block_bytes)`; partial hash blocks are
+zero-padded and the padding is audited. The root digest is compared byte for
+byte against the externally pinned signature root hash.
+
+### Single-block logarithmic path
+
+```cpp
+dmverity::DmvError e = dmverity::verify_block_path(
+    sb, geo, data_ptr, data_size, hash_ptr, hash_size, block_index, root);
+```
+
+Reads only the blocks on the Merkle path of one data block (O(tree height)
+block accesses) and localizes any mismatch precisely.
+
+### FEC audit
+
+```cpp
+dmverity::FecParameters fec{fec_blocks, fec_roots, fec_start};
+dmverity::DmvError e = dmverity::audit_fec_parameters(
+    fec, geo, data_block_size, hash_block_size, data_blocks);
+```
+
+`fec_blocks == 0` disables FEC. Otherwise roots are range-checked, the FEC
+start must be past the data+hash region, and all multiplication/addition is
+overflow-checked.
+
+### Error localization
+
+On failure `DmvError::location` reports:
+
+| Field         | Meaning                                              |
+| ------------- | ---------------------------------------------------- |
+| `level`       | Tree level (0 hashes data blocks; root is the top)   |
+| `tree_block`  | On-disk hash block index on that level               |
+| `slot_index`  | Digest slot inside the block                         |
+| `byte_offset` | Exact byte offset inside `hash_block_size`           |
+| `child_block` | Child entity covered by the offending digest         |
+
+## Test coverage
+
+45 assertions across four suites:
+
+- `dmverity_test_sha` — FIPS 180-4 known-answer vectors (empty, `"abc"`,
+  one-million-byte message) and streaming chunk-boundary consistency for both
+  hashes.
+- `dmverity_test_superblock` — valid sha256/sha512 baselines, magic, version-0
+  and unknown-version rejection, hash-type, sha1/md5 downgrade, block-size
+  boundaries, zero/overflow `data_blocks`, salt policy and padding residue.
+- `dmverity_test_tree` — single- and multi-level (up to four-level) geometry
+  for both algorithms, full-tree verification, all-block path verification,
+  data/hash size mismatch and strict hash-size enforcement.
+- `dmverity_test_tamper` — single data-byte tamper localization, intermediate
+  node tamper localization, non-zero padding poison, root-digest pinning,
+  block-index bounds and the full FEC boundary/overflow matrix.
