@@ -1,0 +1,7 @@
+Android 系统分区与云原生只读容器镜像安全准入服务在挂载不可信 Linux EROFS（Enhanced Read-Only File System）镜像前，需要离线对超级块、Compact/Extended Inode、目录块二分查找有序性及符号链接目标执行静态安全审计，防止恶意镜像利用篡改超级块 CRC32C、破坏目录条目字典序导致内核查找绕过（隐藏恶意文件）、构造目录环路、越界 Inode `nid` 或符号链接/设备节点逃逸危害宿主机。请在当前仓库中实现一个可嵌入的 C++17 静态库（仅提供头文件与库接口，零第三方依赖，自行实现 Castagnoli CRC32C，`-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警编译）：
+
+1. **EROFS Superblock（偏移 1024 字节）与 CRC32C 校验**：校验偏移 `0x400` 处的 128 字节小端超级块：魔数 `0xE0F5E1E2`、`blkszbits`（9–16，常规 12=4096 字节）、`root_nid`、`inos`、`blocks`（校验 `blocks * (1 << blkszbits)` 不超出镜像总长度且无 64 位回绕）、`meta_blkaddr`、`xattr_blkaddr`、`feature_compat`；当 `EROFS_FEATURE_COMPAT_SB_CHKSUM (0x01)` 置位时，将 `checksum` 字段清零后对超级块所在完整块（从偏移 `0x400` 至块尾）重算 CRC32C 并比对，拒绝任何篡改。
+2. **Compact（32 字节）与 Extended（64 字节）Inode 解析及目录树环路/有序性审计**：根据 `nid` 按 `meta_blkaddr * blksz + nid * 32` 定位 Inode，按 `i_format` Bit 0 区分 Compact/Extended 布局与数据布局模式（Flat Plain / Flat Inline），校验 Inode 偏移与数据块区间不越界；从 `root_nid` 递归遍历全部目录块（解析 `erofs_dirent` 12 字节头数组，首个条目的 `nameoff` 决定条目数 `count = nameoff / 12`）：严格校验：(a) `nameoff` 单调严格递增且不越出块边界、文件名非空且不含 `/` 或嵌入 NUL；(b) 块内全部目录条目名严格按二进制字典序（`memcmp`）升序排列且无重名（拦截利用乱序目录条目躲避内核二分查找或制造多义性隐藏文件的攻击）；(c) 使用已访问 `nid` 集合阻断目录环路。
+3. **符号链接逃逸、设备节点与 SUID 安全策略审计**：对全树扫描并返回精确路径与 `nid`：(a) 符号链接内容经词法归约后逃逸出镜像根目录或指向受保护绝对路径；(b) 存在任意未授权块/字符设备节点（`S_IFBLK`/`S_IFCHR`）或非白名单 SUID/SGID 文件；(c) 常规文件数据区间与元数据结构区重叠或越界。
+
+交付头文件、源码、构建配置与单元测试，覆盖合法 Compact/Extended Inode EROFS 镜像与 CRC32C 验证、超级块校验和篡改、目录条目乱序/重名隐藏攻击拦截、目录 `nid` 环路阻断、`nameoff` 越界、符号链接根目录逃逸以及隐藏设备节点/SUID 检测等攻防场景。
