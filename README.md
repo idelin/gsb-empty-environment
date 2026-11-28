@@ -1,0 +1,7 @@
+数字身份凭证验证器在接收客户端出示的 SD-JWT（IETF Selective Disclosure JWT）与 Key Binding JWT（KB-JWT）时，需要防御攻击者利用同一摘要对应多条披露（Disclosure）导致的属性覆盖、伪造未出现在签发者 `_sd` 数组中的虚假披露注入、利用诱饵摘要（Decoy Digests）或数组元素 `{"...": "<digest>"}` 覆盖保留声明（`iss`/`sub`/`exp`/`cnf`），以及跨验证方重放旧 KB-JWT。请在当前仓库中实现一个可导入的 TypeScript 模块（零外部依赖，仅使用 Node 内置 `node:crypto`，严格模式 `strict: true`）：
+
+1. **SD-JWT 组合格式严格拆分与发行者 JWS 验签**：按 `~` 分隔符解析 `<Issuer-signed JWT>~<Disclosure 1>~...~<Disclosure N>~[KB-JWT]`，拒绝空/缺失尾部 `~` 的畸形格式；验证发行者 JWT（支持 ES256/RS256，严禁 `alg=none` 及对称算法混淆），提取 `_sd_alg`（默认 `sha-256`，仅允许 `sha-256`/`sha-384`/`sha-512` 白名单，拒绝弱哈希降级）与 `cnf.jwk` 持有者公钥。
+2. **选择性披露（Disclosure）递归还原与多重防篡改约束**：对每条 Base64URL 无填充披露串计算精确的摘要 `Base64URL(Hash(ascii_disclosure))` 并解码 JSON 数组（对象属性为 3 元组 `[salt, claim_name, claim_value]`，数组元素为 2 元组 `[salt, value]`）；严格执行全部规范安全检查：(a) 拒绝任何两条披露计算出相同摘要或同一披露串重复出现；(b) 拒绝任何未被发行者 JWT 载荷（含嵌套对象/数组）中 `_sd` 或 `{"...": digest}` 实际引用的孤立/多余披露；(c) 拒绝披露的 `claim_name` 为保留名 `_sd` 或 `...`，且拒绝披露的 `claim_name` 与同级明文已存在键同名（阻断覆盖 `iss`/`exp`/`cnf` 或普通明文字段的注入攻击）；(d) 递归展开嵌套披露（支持在披露值内部再次包含 `_sd`，限制递归深度防环路），展开完成后彻底清除所有 `_sd`、`_sd_alg` 与未披露的诱饵/占位项。
+3. **Key Binding JWT（KB-JWT）强绑定与防重放验证**：当策略要求持密绑定时强制校验末段存在合法 KB-JWT（`typ == "kb+jwt"`），使用发行者 JWT 中 `cnf.jwk` 公钥验签；严格校验 `sd_hash` 精确等于 `Base64URL(Hash("<Issuer-JWT>~<D1>~...~<DN>~"))`（精确覆盖到最后一个 `~` 为止，不含 KB-JWT 自身，阻断增删披露串篡改），并核验 `aud` 匹配本验证方、`nonce` 匹配本次挑战且未被重放以及 `iat` 在允许时间窗内。
+
+交付 TypeScript 源码与单元测试，覆盖对象/数组/嵌套 SD-JWT 与 KB-JWT 合法验证、披露键名覆盖已有 `iss` 或 `_sd` 拦截、多余未引用披露注入拒绝、同一摘要重复披露拒绝、篡改单条披露触发 `sd_hash` 失配以及 KB-JWT `nonce` 重放/`aud` 错配拦截等攻防场景。
