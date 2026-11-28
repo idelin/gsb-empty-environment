@@ -1,0 +1,7 @@
+嵌入式 MCU（Cortex-M33/M55）安全固件在构建与发布前，需要对 ARMv8-M TrustZone 的 SAU（Security Attribution Unit）寄存器表、芯片厂商 IDAU（Implementation Defined Attribution Unit）映射与 NSC（Non-Secure Callable）区的 `SG`（Secure Gateway）跳板指令表执行静态安全验证，防止非安全代码利用 SAU/IDAU 合并漏洞、NSC 区内非法小工具（Gadget）或 `BXNS`/`BLXNS` 指针未清零寄存器导致安全世界任意代码执行与栈数据泄漏。请在当前仓库中实现一个可嵌入的 C++17 静态库（仅提供头文件与库接口，零第三方依赖，`-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警编译）：
+
+1. **SAU 寄存器与 IDAU 最高安全级别合并引擎**：解析 `SAU_CTRL`（`ENABLE`、`ALLNS`）、最多 16 个 SAU 区域描述符（`RBAR` 32 字节对齐基址、`RLAR` 32 字节对齐限址、低 5 位自动补 `0x1F`、`ENABLE`、`NSC` 位）以及外部输入的 IDAU 静态属性区间表（Exempt/NS/NSC/S）；严格按 ARMv8-M 架构手册执行 SAU 与 IDAU 安全级别取高规则（`Secure > NSC > Non-Secure`，IDAU 标记 `Exempt` 时保持原级；若多个启用 SAU 区域重叠，按架构规则该重叠区强制降级/判定为 Secure 且触发配置告警），构建覆盖 4GB 地址空间的离散区间属性表，拒绝 `RLAR < RBAR` 或安全 RAM/外设被误划为 `NS`/`NSC`。
+2. **NSC（Non-Secure Callable）区 Thumb-2 原始机器码 `SG` 入口扫描**：解析传入的 NSC 代码段原始字节流（小端 16/32 位 Thumb-2 指令），校验所有声明的安全 API 入口地址均 4 字节对齐、落于有效 NSC 区间，且入口首条指令精确为 32 位 `SG` 指令（小端机器码半字序列 `0xE97F, 0xE97F`）；同时全量扫描 NSC 区内每个 2 字节对齐偏移，检测是否存在未登记的隐藏 `SG` 指令字节序列（含 32 位指令后半字错位解码出的伪 `SG` 小工具），并检查每个合法 `SG` 跳板后紧跟的必须是直接无条件跳转至安全区合法函数入口的 `B.W` 指令，禁止在 NSC 区放置任意可执行逻辑或堆栈操作。
+3. **安全回调边界与参数指针范围校验审计**：输入安全区、NSC 区与非安全区内存布局以及待测安全入口的调用指针测试向量（模拟 `TT`/`TTT` 指令查询），验证非安全侧传入的缓冲区 `[ptr, ptr+len)` 不会发生 32 位回绕、不会跨入 `Secure` 或 `NSC` 区间，防止经典的“混淆代理人”让安全函数覆写安全栈或内核向量表。
+
+交付头文件、源码、构建配置与单元测试，覆盖合法 SAU+IDAU 合并与 `SG` 跳板校验、SAU 区域重叠冲突、错位 2 字节隐藏 `SG` 小工具检测、非安全缓冲区 32 位回绕跨入安全区及 `ALLNS=1` 误配阻断等攻防场景。
