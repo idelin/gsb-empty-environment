@@ -1,0 +1,7 @@
+Linux 发行版软件仓库安全准入服务在接收 `.rpm` 软件包前，需要对原始 RPM v4 二进制头（Lead、Signature Header、Main Header）进行底层格式与防签名剥离审计，阻断攻击者利用 Header 索引条目偏移重叠、在不可变区（Header Immutable Region）之外偷偷注入未签名恶意标签（如未签名的 `%prein` 安装前脚本）或整数溢出伪造载荷边界。请在当前仓库中实现一个可嵌入的 C++17 静态库（仅提供头文件与库接口，零第三方依赖，自行实现 SHA-256，`-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警编译）：
+
+1. **96 字节 Lead 与两个大端 Header 结构严格解析**：校验 Lead 魔数 `\xED\xAB\xEE\xDB`、`major == 3`、`signature_type == 5`；在偏移 96 处解析 Signature Header（魔数 `\x8E\xAD\xE8\x01` + 4 字节全零保留 + 大端 `nindex` + 大端 `hsize`），严格按 8 字节边界对齐跳至 Main Header（同样校验魔数与保留字），拒绝 `nindex`/`hsize` 越界、乘法溢出或超过上限；确认 Signature Header 与 Main Header 之后即为压缩载荷（Payload）起点。
+2. **索引表（Index Entry）类型对齐、偏移越界与防重叠校验**：对两个 Header 内的每条 16 字节 `(tag, type, offset, count)` 索引项，校验 Tag ID 无重复、类型（0–9）合法、偏移满足类型自然对齐（INT16 2 字节、INT32 4 字节、INT64 8 字节）且数据范围严格落在 `[0, hsize)` 内；对字符串/字符串数组类型校验精确 `\0` 终止符；检测任意两条索引项在数据存储区内存在非法的区间重叠（防止双义性读取覆盖）。
+3. **不可变区（`HEADERIMMUTABLE` / `HEADERSIGNATURES`）覆盖与未签名脚本注入检测**：解析 Signature Header 中的 `RPMSIGTAG_HEADERSIGNATURES`（Tag 62）与 Main Header 中的 `RPMTAG_HEADERIMMUTABLE`（Tag 63）16 字节负偏移 Region Tag，严格校验其指向的原始不可变索引区域合法、负偏移计算不回绕、且完整覆盖所有安全敏感标签（`NAME`、`VERSION`、`RELEASE`、`PREIN` 1023、`POSTIN` 1024、`PREUN` 1025、`POSTUN` 1026、`FILENAMES`/`DIRNAMES`/`BASENAMES`、`FILEDIGESTS`）；若发现任意敏感标签（尤其是安装脚本 `PREIN`/`POSTIN`）被放置在不可变签名区之外，直接判定为高危未签名注入攻击；同时核验 Signature Header 中的 `RPMSIGTAG_SHA256`（Tag 273）十六进制摘要与 Main Header 原始字节流实际 SHA-256 是否完全一致。
+
+交付头文件、源码、构建配置与单元测试，覆盖合法 RPM v4 头构造与 SHA-256 校验、Region Tag 之外注入未签名 `PREIN` 脚本拦截、索引条目重叠混淆、8 字节对齐篡改、重复 Tag 及负偏移回绕攻击等用例。
