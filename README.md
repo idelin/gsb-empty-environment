@@ -1,0 +1,7 @@
+富文本评论与在线文档渲染引擎在将不可信 HTML 片段交给浏览器 `innerHTML` 前，需要一套能抵御 Mutation XSS（mXSS）的净化与验证组件——传统简单正则或浅层标签过滤常在 `<svg>`/`<math>` 外部命名空间、`<mtext>`/`<mglyph>`/`<foreignObject>` HTML 集成点、`<noscript>`/`<style>`/`<title>` Rawtext 状态与嵌套 `<form>`/`<table>` 重排时，经浏览器二次序列化反解析吐出可执行 `<script>` 或 `onerror` 事件载荷。请在当前仓库中实现一个可导入的 TypeScript 模块（零外部依赖，严格模式 `strict: true`）：
+
+1. **带命名空间状态的 HTML5 树构建解析器**：自行实现支持 HTML、SVG 与 MathML 三种命名空间切换的轻量词法与树构建器，准确建模外部内容规则（`<svg>` 切入 SVG、`<math>` 切入 MathML）、HTML/MathML 文本集成点（`mi`/`mo`/`mn`/`ms`/`mtext`、`foreignObject`/`desc`/`title`）以及 Rawtext/RCDATA 元素（`<style>`、`<title>`、`<textarea>`、`<xmp>`、`<noembed>`、`<noscript>`）在不同命名空间下的解析差异（例如 `<svg><style>` 在 SVG 命名空间中解析子标签而非纯文本，而脱离 `<svg>` 后变成 Rawtext）。
+2. **严格白名单净化与 URL/属性安全过滤**：仅放行明确允许的安全 HTML 标签与属性，彻底移除所有脚本/危险元素（`script`/`iframe`/`object`/`embed`/`base`/`meta`/`link`/`template`/`noscript`/`form`）、全部 `on*` 事件属性、`srcdoc`、`xlink:href` 及含危险协议（解码实体、控制字符与空白后拦截 `javascript:`、`vbscript:`、`data:text/html`）的 `href`/`src`/`action` 属性；阻止 DOM Clobbering（过滤覆盖 `window`/`document` 内置属性的危险 `id`/`name` 如 `location`/`cookie`/`createElement`/`implementation`）。
+3. **抗 mXSS 二次往返幂等性（Idempotency）自检屏障**：在净化输出序列化为规范 HTML 字符串后，强制用本解析器对输出字符串执行**二次重解析**，比对两次 AST 的标签、命名空间与属性结构是否完全一致且零危险节点/属性；任何在 SVG/MathML 命名空间切换、`<style>` 注释嵌套或 `<math><mtext><table><mglyph><style><!--</style><img src=x onerror=alert(1)>` 类经典 mXSS 载荷下发生结构变异的输入，必须在净化阶段扁平化剥离外部命名空间危险载体或直接阻断。
+
+交付 TypeScript 源码与单元测试，覆盖合法富文本保留、经典 `<svg><style>` 与 `<math><mtext><mglyph>` mXSS 载荷彻底无害化、实体编码+控制字符 `java&#x09;script:` 拦截、DOM Clobbering `id/name` 过滤及二次往返幂等性断言测试。
