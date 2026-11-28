@@ -1,7 +1,108 @@
-SoC 安全启动固件在锁定 ARM CoreLink TZC-400（TrustZone Address Space Controller）寄存器前，需要对其 9 个物理内存区域滤波器（Region 0–8）与 NSAID 访问权限矩阵做静态形式化核验，防止区域边界未按 4KB 对齐、子区域（Subregion）禁用掩码错位或高编号区域意外覆盖低编号安全区导致非安全世界（Non-Secure）或恶意 DMA 主设备（NSAID）读写 TEE/BL31 安全内存。请在当前仓库中实现一个可嵌入的 C++17 静态库（仅提供头文件与库接口，无第三方依赖，`-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警编译）：
+# TZC-400 Static Verifier (`tzc400`)
 
-1. **TZC-400 原始寄存器块解析与对齐/尺寸约束校验**：从寄存器快照解析 `BUILD_CONFIG`（地址宽度与 Filter 数量）、`GATE_KEEPER`、`SPECULATION_CTRL` 以及 Region 0–8 的 `REGION_BASE_LOW/HIGH`、`REGION_TOP_LOW/HIGH`、`REGION_ATTRIBUTES`（`s_rd_en`/`s_wr_en`/`filter_en`/`subregion_dis[7:0]`）与 `REGION_ID_ACCESS`（16 位 `nsaid_rd_en` 与 16 位 `nsaid_wr_en`）；校验 Region 0 覆盖全物理地址空间且不可启用 subregion disable，Region 1–8 的基址低 12 位为 0、顶址低 12 位为 `0xFFF`、`top >= base`、不超出 `address_width` 且无 64 位回绕；若 `subregion_dis != 0`，校验区域总大小至少为 32KB 且为 8 的整数倍（2 的幂次或硬件允许步进），精准划分 8 个等长子区域。
-2. **多区域重叠优先级合并与物理地址有效权限求解**：按 TZC-400 硬件语义（Region 1–8 中若多个启用且未禁用该子区域的区域同时命中同一物理地址，属于硬件未定义/冲突行为须报错；仅单个 Region 1–8 命中时覆盖 Region 0 默认策略，否则回退至 Region 0），对整个物理地址空间及每个 Filter 通道构建离散区间权限表，精确计算任意物理地址、任意 `(Secure/Non-Secure, NSAID 0..15, Read/Write)` 组合的最终放行/阻断决策。
-3. **TEE 安全隔离策略审计与越权定位**：输入安全世界私有区间（如 OP-TEE/BL31/安全帧缓冲）、共享内存区间及各 DMA 外设 NSAID 白名单，自动核验：(a) 所有安全私有区间对任意 Non-Secure 读/写请求严格不可达；(b) Region 1–8 之间不存在任何有效子区域重叠；(c) 启用某 Filter 的区域不会因 `GATE_KEEPER` 关闭或 `filter_en` 遗漏造成多通道不一致保护；(d) 指定 NSAID 外设无法写入只读固件区或越权读取其他外设专属安全缓冲。
+An embeddable, dependency-free **C++17 static library** that verifies an ARM
+CoreLink TZC-400 TrustZone Address Space Controller register snapshot before
+the boot firmware locks the controller. It decodes the nine region filters
+(region 0 plus regions 1..8) and the NSAID permission matrices, reconstructs
+the effective per-address/per-filter permissions using TZC-400 hardware hit
+semantics, and audits TEE/BL31 isolation policy.
 
-交付头文件、实现、构建配置与单元测试，覆盖合法 Region 0–8 划分、subregion 掩码错位暴露安全内存尾部、两个高优先级区域重叠冲突、NSAID 读写位掩码越权、Filter 通道漏配及 64 位顶址回绕等攻防用例。
+No third-party dependencies are used; the implementation only requires the
+C++17 standard library plus the compiler-provided `__uint128_t` for overflow-
+safe 64-bit interval arithmetic.
+
+## Layout
+
+```
+include/tzc400/
+  registers.hpp   raw 32-bit register view and bit-field constants
+  model.hpp       decoded TzcModel / RegionModel, Issue and Report
+  parser.hpp      snapshot decoding + structural constraint checks
+  permission.hpp  discrete interval permission table and decide()
+  audit.hpp       TEE isolation policy and run_audit()
+  tzc400.hpp      umbrella header
+src/              library implementation (built into libtzc400.a)
+tests/test_main.cpp  self-contained unit tests (no test framework needed)
+CMakeLists.txt    static library + ctest target
+```
+
+## Building
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
+
+The library and tests compile with
+`-std=c++17 -Wall -Wextra -Wconversion -Werror` and produce zero warnings.
+
+## Usage
+
+```cpp
+#include "tzc400/tzc400.hpp"
+
+tzc400::RegisterSnapshot snapshot = capture_hardware_registers();
+
+tzc400::Report report;
+tzc400::TzcModel model = tzc400::parse_snapshot(snapshot, report);
+tzc400::PermissionTable table =
+    tzc400::PermissionTable::build(model, report);
+
+// Arbitrary (state, NSAID 0..15, read/write) decision on any filter.
+tzc400::Decision d = table.decide(
+    /*address*/ 0x80001000, /*filter*/ 0,
+    tzc400::SecurityState::NonSecure, tzc400::AccessKind::Read,
+    /*nsaid*/ 3);
+
+tzc400::AuditPolicy policy;
+policy.secure_private_ranges.push_back({0x80000000, 0x80008000});
+bool ok = tzc400::run_audit(table, policy, report);
+if (!ok) {
+    // report.to_string() lists every violation with addresses/NSAIDs.
+}
+```
+
+## What is verified
+
+### 1. Register parsing and structural constraints
+
+- `BUILD_CONFIG` address width and filter count, `GATE_KEEPER`,
+  `SPECULATION_CTRL`, and every region's base/top/attributes/`ID_ACCESS`.
+- Region 0 must span the whole physical address space, enable every
+  implemented filter, and never use subregion disable.
+- Regions 1..8: 4 KiB-aligned base (low 12 bits `0x000`), top low 12 bits
+  `0xFFF`, `top >= base`, no 64-bit wrap, top inside `address_width`.
+- When `subregion_dis != 0`: region size >= 32 KiB and a multiple of eight
+  pages so the region splits into eight equal subregions.
+
+### 2. Region overlap and effective permissions
+
+- A discrete interval table is built per filter from every region and
+  subregion boundary.
+- If two of regions 1..8 actively cover one address on the same filter the
+  TZC-400 priority is undefined; the address is flagged `Conflict` and an
+  `REGION_OVERLAP_CONFLICT` error with both region indices is emitted.
+- A single region 1..8 hit overrides region 0; otherwise region 0 applies.
+- A closed gate-keeper path and conflict segments fail closed (`Deny`).
+
+### 3. TEE isolation audit
+
+- (a) Every secure-private range is unreachable from any Non-Secure NSAID
+  for both reads and writes (`SECURE_RANGE_LEAK`).
+- (b) No effective subregion overlap exists between regions 1..8.
+- (c) Gate-keeper closure (`GATE_READ_CLOSED`/`GATE_WRITE_CLOSED`) and
+  missing `filter_en` bits (`REGION_FILTER_OMITTED`) detect inconsistent
+  multi-channel protection.
+- (d) NSAID masters cannot write read-only firmware
+  (`FIRMWARE_WRITE_ALLOWED`) or read/write another master's exclusive
+  buffer (`BUFFER_CROSS_ACCESS`).
+
+## Test coverage
+
+The unit tests include legal region 0..8 divisions, a subregion disable mask
+that exposes a secure memory tail, two high-priority region overlap
+conflicts, NSAID read/write mask over-privilege, exclusive-buffer cross
+access, gate-keeper and `filter_en` channel misconfiguration, alignment and
+64-bit top wrap rejection, region-0 constraint failures, and a full 64-bit
+address-space configuration.
