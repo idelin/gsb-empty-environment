@@ -1,0 +1,7 @@
+容器沙箱与内核安全策略审计引擎在放行不可信进程使用 Linux `io_uring` 异步 I/O 接口前，需要对共享内存中的 SQ/CQ 环形缓冲区状态、提交队列项（SQE）链以及注册的固定文件表（Fixed Files）/ 凭据槽位（Personality）执行离线安全核验，防止攻击者利用 `IOSQE_FIXED_FILE` 与 `IOSQE_IO_LINK` 链式操作绕过 seccomp 过滤、借凭据槽位切换实现跨身份越权访问或用畸形环索引触发越界读取。请在当前仓库中实现一个可嵌入的 C++17 静态库（仅提供头文件与库接口，零第三方依赖，`-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警编译）：
+
+1. **SQ/CQ 环形缓冲区元数据与 64 字节 SQE 严格校验**：校验 `ring_entries` 为 2 的幂次且 `ring_mask == ring_entries - 1`、提交数 `(sq_tail - sq_head)`（32 位无符号回绕安全计算）不得超过 `ring_entries`、SQ 索引数组每一项 `< ring_entries`；按 Linux `io_uring_sqe` 布局解析每条待执行 SQE（`opcode`、`flags`、`fd`、`off`、`addr`、`len`、`personality`、`buf_index`），拒绝未定义 `flags` 位、同时设置互斥链接标志（`IOSQE_IO_LINK` 与 `IOSQE_IO_HARDLINK`）以及超长链表 DoS。
+2. **固定文件表（Fixed Files）与固定缓冲（Fixed Buffers）边界及越权核验**：当 `IOSQE_FIXED_FILE` 置位时校验 `fd` 索引落于已注册文件表范围内且对应槽位非空，同时核验操作码与目标文件打开模式及沙箱策略的一致性（例如禁止对只读固定文件发起 `IORING_OP_WRITE`/`IORING_OP_FALLOCATE`，禁止借 `IORING_OP_OPENAT2` 未设置 `RESOLVE_BENEATH`/`RESOLVE_NO_SYMLINKS` 逃逸沙箱根目录）；当 `IOSQE_BUFFER_SELECT` 或 `READ_FIXED`/`WRITE_FIXED` 启用时，校验 `[addr, addr + len)` 严格落于对应注册缓冲区边界内（防 64 位溢出与跨缓冲越界）。
+3. **操作码白名单、Personality 凭据切换与 `IO_LINK` 链式权限隔离**：对照沙箱允许的 `io_uring` 操作码集合（拦截高危操作如 `IORING_OP_URING_CMD`、`IORING_OP_SOCKET`/`CONNECT` 绕过网络策略、`IORING_OP_SPLICE` 管道写入只读页缓存攻击）；校验 `personality` 字段若非 0 必须指向调用方有权切换的注册凭据槽位，且禁止在同一 `IO_LINK` 链中将低特权凭据与高特权凭据混排以实施凭据混淆（Credential Confusion）。
+
+交付头文件、源码、构建配置与单元测试，覆盖合法 `io_uring` 批量提交与 32 位环索引回绕、`sq_tail - sq_head` 越界溢出、固定缓冲 64 位回绕越界、`OPENAT2` 缺失 `RESOLVE_BENEATH` 逃逸、`IORING_OP_URING_CMD` 拦截以及 `IO_LINK` 链内凭据混淆阻断等场景。
