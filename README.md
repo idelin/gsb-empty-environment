@@ -1,1 +1,80 @@
-分布式强一致存储内核在使用 Raft 协议时，最容易引发脑裂或线性一致性破坏的三大特性分别是任意多节点成员变更的联合共识（`C_old,new`）、防止网络隔离节点破坏集群任期的 `Pre-Vote` + `CheckQuorum`，以及无日志落盘开销的 `ReadIndex` 线性一致读。其中联合共识的细节尤为严苛：在 `C_old,new` 日志条尚未提交前，Leader 绝不可启动第二次配置变更；在 `C_old,new` 生效期间（甚至还未提交，只要日志里已存在 `C_old,new`！），选举与日志提交都必须同时满足 `C_old` 与 `C_new` 两个多数派；直到 `C_old,new` 提交后 Leader 追加 `C_new` 并提交，才彻底切换到新配置，且若被移除的旧 Leader 自己不在 `C_new` 中，提交 `C_new` 后必须立刻退位！为分布式存储控制面交付可导入的零外部依赖 Go Raft 确定性状态机包（通过消息步进 `Step(msg)` 与 `Ready()` 驱动，不直接绑定真实套接字）。规则：1）实现标准 Raft 选举与日志复制，强制规则“Leader 只能通过提交当前任期日志间接提交旧任期日志”，支持 `Pre-Vote`（候选人先发不递增本地任期的 `PreVoteReq`，且收到心跳租约未过期时拒绝投票）与 `CheckQuorum`；2）完整实现两阶段联合共识（`C_old -> C_old,new -> C_new`）：按日志最新配置条目生效（含日志截断回退到 `C_old`！）、双多数派投票与提交判定、单并发配置变更互斥、以及旧 Leader 提交不含自身的 `C_new` 后安全退位；3）实现 `ReadIndex` 线性一致读：新当选 Leader 在提交本任期至少一条 `NoOp` 日志前不得响应 `ReadIndex`；记录请求到达时的 `commitIndex` 并向当前生效配置（含联合配置双多数派！）发起一轮心跳确认仍为合法 Leader，待状态机 `appliedIndex >= readIndex` 后释放读请求；4）支持 Learner 非投票节点晋升与日志快照安装（`InstallSnapshot`）不破坏联合配置状态。验收覆盖 `C_old,new` 期间单边多数派无法提交、未提交 `C_old,new` 被新 Leader 截断回退、`Pre-Vote` 隔离节点重连不扰动任期、新 Leader 提交 `NoOp` 前阻塞 `ReadIndex` 及旧 Leader 自移除退位。
+# Zero-dependency deterministic Raft
+
+一个零外部依赖、纯内存、确定性的 Go Raft 状态机包。它不绑定真实套接字、不启动
+goroutine：调用方用 `Step(msg)` 注入消息，用 `Ready()` 取出待发送消息、待持久化
+日志、待应用条目和已确认的 `ReadState`，再用 `Advance()` 确认。
+
+模块根包和 `prescreen.local/ps-7abef39662/raft` 子包均可导入。
+
+## 驱动循环
+
+```go
+n := raft.NewNode(raft.Config{
+    ID:            1,
+    Peers:         []raft.NodeID{1, 2, 3},
+    ElectionTick:  10,
+    HeartbeatTick: 1,
+    PreVote:       true,
+    CheckQuorum:   true,
+})
+
+for {
+    rd := n.Ready()
+    for _, m := range rd.Messages {
+        transport.Send(m) // 由调用方决定路由/丢弃
+    }
+    for _, e := range rd.CommittedEntries {
+        stateMachine.Apply(e)
+    }
+    if rd.Snapshot != nil {
+        stateMachine.Restore(rd.Snapshot)
+    }
+    for _, r := range rd.ReadStates {
+        releaseLinearizableRead(r.RequestCtx, r.Index)
+    }
+    n.Advance(rd)
+}
+```
+
+`Tick()` 推进逻辑时钟；`Step(Message{Type: MsgHup})` 可立即触发一次选举。
+
+## 主要 API
+
+- `NewNode(Config) *Node` / `NewRaft` / `New`
+- `(*Node).Tick()`、`Step(Message) error`、`Ready() Ready`、`Advance(...Ready)`
+- `(*Node).Propose(data []byte) (uint64, error)`
+- `(*Node).ProposeConfChange(ConfChange) (uint64, error)`
+- `(*Node).ReadIndex(ctx []byte) error`
+- `(*Node).CreateSnapshot(index uint64, data []byte) error`
+- `(*Node).Configuration()`：日志末尾最新配置；`CommittedConfiguration()`：已提交配置
+- `Configuration.Quorum` / `QuorumIndex`：联合配置双多数派判定
+
+## 安全规则
+
+- Leader 只通过提交本任期 `NoOp`（或本任期其它条目）间接提交旧任期条目；
+  `maybeCommit` 不会仅凭旧任期条目的多数派推进 `commitIndex`。
+- `PreVote` 使用 `campaignTerm = term+1` 发送探测，但不修改本地 `term`；心跳
+  租约未过期、已知 Leader 仍存活时拒绝探测。`CheckQuorum` 用当前生效配置
+  （联合配置需双多数派）检查活跃节点，失去多数派立即退位。
+- 配置以日志中最新配置条目为准，未提交的 `C_old,new` 也立即生效。因此日志截断
+  掉未提交的 `C_old,new` 后，`effectiveConfig` 自动回退到 `C_old`。
+- `C_old,new` 提交前，`ProposeConfChange` 返回 `ErrConfigChangeInProgress`；
+  `C_old,new` 提交后 Leader 自动追加 `C_new`，`C_new` 提交后才允许下一次变更。
+- 若 Leader 不在 `C_new` 中，提交 `C_new` 时先在退位前广播最终 `commitIndex`，
+  然后立即转为 Follower。
+- `ReadIndex` 在新 Leader 提交本任期 `NoOp` 前只排队、不确认；确认阶段按当前
+  生效配置发心跳（联合配置需双方多数派），且只有 `appliedIndex >= readIndex`
+  才通过 `Ready.ReadStates` 释放。
+- Learner 参与复制但不投票、不计入多数派；`InstallSnapshot` 的
+  `Snapshot.Conf` 保存快照点生效的配置，联合配置不会被快照安装“抹平”。
+
+## 测试
+
+```bash
+go test ./...
+```
+
+`raft_test.go` 内含确定性进程内集群驱动器，覆盖：联合共识单边多数派无法提交、
+未提交 `C_old,new` 被新 Leader 截断回退、`PreVote` 隔离节点重连不扰动任期、
+新 Leader `NoOp` 前的 `ReadIndex` 阻塞、联合配置 `ReadIndex` 双多数派确认、
+旧 Leader 自移除退位、Learner 晋升，以及快照安装保持联合配置。
