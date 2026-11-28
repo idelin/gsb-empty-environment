@@ -5,3 +5,39 @@
 3. **合并策略应用于叶实体 Metadata 及安全合规判定**：将最终合并策略应用于叶实体的 `metadata`（如 `openid_relying_party` 的 `grant_types`、`id_token_signed_response_alg`、`redirect_uris`），自动补齐 `default`/`add`、校验 `essential`/`one_of`/`subset_of`/`superset_of` 约束并拦截违反最终策略的叶实体配置。
 
 交付 Go 包源码与 `go test` 单元测试（测试中动态生成 ECDSA/RSA 密钥并签发完整 JWT 链），覆盖多层合法信任链与策略合并、中间机构试图放宽 `one_of` 算法策略触发冲突拦截、下级密钥与上级声明 `jwks` 不匹配、`max_path_length` 超限、`naming_constraints` 域名违例及实体环路阻断等场景。
+
+## 实现与使用
+
+包名为 `federation`，仅依赖 Go 标准库。核心入口：
+
+- `ParseEntityStatement` / `VerifyEntityStatement`：解析并校验证书结构或签名。
+- `NewResolver` / `ResolveTrustChain`：从离线 JWT 集合解析到本地 Trust Anchor 的完整信任链。
+- `MergeMetadataPolicies`：按 Trust Anchor → Intermediate → Leaf 顺序严格合并策略。
+- `ApplyMetadataPolicy`：将最终策略应用到叶实体 metadata，并补齐 `default`/`add`。
+
+```go
+import federation "formal.local/w29-0b61fd743c"
+
+anchors := federation.TrustAnchorSet{
+    "https://ta.example.com": trustAnchorJWKS,
+}
+chain, err := federation.ResolveTrustChain(
+    "https://rp.example.com/client",
+    offlineJWTs,
+    anchors,
+    federation.WithNow(time.Now()),
+)
+if err != nil {
+    return err
+}
+rpMetadata, err := chain.MetadataFor("openid_relying_party")
+```
+
+解析器只使用 Trust Anchor 的本地预置密钥验证 Trust Anchor，以及使用每级 Subordinate Statement 发布的 `jwks` 验证其下级 EC；子实体 EC 自声明的额外公钥也必须被上级声明覆盖。策略合并拒绝 `one_of` 扩张、`essential` 降级、冲突的 `value`/`default`，以及产生空可行集的 `subset_of`/`superset_of` 组合。
+
+运行验证：
+
+```sh
+go test ./...
+go vet ./...
+```
