@@ -1,7 +1,67 @@
-Linux 启动镜像与容器根文件系统安全扫描器在验证无压缩 `initramfs`（CPIO SVR4 `newc`/`crc` 格式）归档时，需要防范攻击者利用多段拼接 CPIO 归档静默覆盖前段关键初始化脚本（如 `/init`）、伪造 `070702` CRC 校验和、借助硬链接（相同 `ino`+`dev` 且 `nlink > 1`）将普通文件别名链接至受保护路径、或植入非白名单设备节点与 SUID 可执行文件。请在当前仓库中实现一个可嵌入的 C++17 静态库（仅提供头文件与库接口，零第三方依赖，`-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警编译）：
+# cpio_audit
 
-1. **110 字节 ASCII 十六进制 CPIO `newc`/`crc` 头严格解析**：支持 `070701`（newc）与 `070702`（crc）魔数，严格校验 13 个 8 字符十六进制字段仅包含合法 `[0-9a-fA-F]`（拒绝空格/符号/非十六进制注入），校验 `namesize >= 1` 且以 `\0` 结尾、文件名中不含嵌入 NUL、头部+文件名按 4 字节对齐填充（填充字节必须为 `\0`）、文件正文按 4 字节对齐填充且不越界；对 `070702` 格式重算正文所有无符号字节之和（mod `2^32`）并与 `check` 字段比对。
-2. **多段拼接 Initramfs 归档解析与静默覆盖检测**：按 Linux 内核 `initramfs` 解析语义支持在 `TRAILER!!!`（要求 `filesize == 0`）后跳过全零填充字节继续解析后续拼接的 CPIO 段（拒绝非零填充垃圾字节走私）；跨全部分段维护虚拟文件系统表，重点检测并报告：(a) 后续归档段静默覆写前段已存在的关键路径（如 `/init`、`/etc/*`、`/sbin/*`）或将已有目录替换为符号链接的阴影劫持；(b) 绝对路径逃逸或包含 `..` 的路径穿越条目；(c) 路径经符号链接解析后越界指向根目录之外。
-3. **硬链接别名一致性、设备节点与特权位审计**：准确处理 `newc` 格式硬链接语义（同一 `(devmajor, devminor, ino)` 且 `nlink > 1` 时仅最后一条携带正文数据），校验硬链接组内各路径的权限与类型一致、数据大小仅在唯一条目非零、且不存在跨安全目录边界（如将 `/tmp/x` 硬链接至 `/etc/shadow`）的越权别名；拦截任何未在白名单（如 `/dev/console` 5:1、`/dev/null` 1:3）中的块/字符设备节点以及非白名单 SUID/SGID 文件。
+可嵌入的 C++17 静态库，用于审计无压缩 Linux `initramfs`（CPIO SVR4
+`newc`/`crc`）归档的结构合法性与安全策略。零第三方依赖，仅暴露头文件与
+静态库接口，并以 `-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警编译。
 
-交付头文件、源码、构建配置与单元测试，覆盖合法单段/多段 `initramfs` 审计、`070702` 校验和篡改、二段归档静默覆盖 `/init` 劫持、硬链接跨目录别名冲突、非零 4 字节对齐填充走私、路径 `../` 穿越及非法设备节点/SUID 拦截等攻防场景。
+## 目录结构
+
+- `include/cpio_audit/cpio_audit.hpp`：公共 API（`Audit`、`AuditResult`、
+  `Finding`、`AuditConfig` 等）。
+- `src/cpio_audit.cpp`：解析器与策略实现，编译为 `libcpio_audit.a`。
+- `tests/`：自带极简断言框架与 CPIO 构造器，无需外部测试库。
+- `CMakeLists.txt`：静态库与 `ctest` 目标。
+
+## 构建与测试
+
+```sh
+cmake -S . -B build
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
+
+若环境中的 `ar`/`ranlib` 被 Xcode shim 拦截，可显式指定命令行工具链：
+
+```sh
+cmake -S . -B build \
+  -DCMAKE_AR=/Library/Developer/CommandLineTools/usr/bin/ar \
+  -DCMAKE_RANLIB=/Library/Developer/CommandLineTools/usr/bin/ranlib
+```
+
+## 快速使用
+
+```cpp
+#include "cpio_audit/cpio_audit.hpp"
+
+cpio_audit::AuditResult result = cpio_audit::Audit(blob);
+if (!result.ok()) {
+    for (const auto& finding : result.findings) {
+        // finding.severity / finding.code / finding.offset / finding.path
+    }
+}
+```
+
+`AuditConfig` 默认即采用加固策略，也可按需覆盖关键路径、设备白名单、
+SUID/SGID 白名单以及受保护/可写安全目录。
+
+## 检测能力
+
+- **严格头解析**：识别 `070701`/`070702` 魔数；13 个 8 字符十六进制字段
+  仅接受 `[0-9a-fA-F]`；校验 `namesize >= 1`、NUL 结尾且无内嵌 NUL；头部与
+  正文的 4 字节对齐填充必须全为 `\0`，任何越界一律拒绝；对 `070702`
+  重算正文无符号字节和（mod `2^32`）并与 `check` 比对。
+- **多段拼接**：在 `TRAILER!!!`（强制 `filesize == 0`）后仅允许全零填充，
+  非零垃圾字节按走私处理；跨段维护 VFS，报告关键路径静默覆盖、目录被符号
+  链接阴影劫持、`..` 路径穿越以及符号链接解析后越界/成环。
+- **硬链接审计**：以 `(devmajor, devminor, ino)` 且 `nlink > 1` 分组，校验
+  组内模式一致、仅允许最后一个成员携带正文、且别名不得跨越受保护与可写
+  安全目录边界。
+- **设备与特权位**：块/字符设备节点必须命中白名单（默认含 `/dev/null`
+  1:3、`/dev/console` 5:1 等）；非白名单 SUID/SGID 普通文件一律拦截。
+
+## 测试覆盖
+
+26 个用例覆盖合法单段/多段审计、`070702` 校验和篡改、二段静默覆盖
+`/init`、目录阴影劫持、硬链接跨区/模式/数据冲突、非零对齐填充与段间垃圾
+走私、`../` 穿越、符号链接逃逸与成环、非法设备节点、SUID/SGID 拦截以及
+畸形魔数/十六进制字段/截断等攻防场景。
