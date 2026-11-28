@@ -1,7 +1,78 @@
-Linux 二进制供应链安全扫描器在审查不可信共享库（`.so`）与可执行文件时，需要对 ELF64 动态链接段（`PT_DYNAMIC`）中的 `DT_GNU_HASH`、`DT_HASH`、`DT_SYMTAB` 与 `DT_STRTAB` 进行底层交叉一致性审计，防御恶意构造的畸形哈希桶/链触发 `ld-linux` 死循环或越界读取、利用 `DT_GNU_HASH` 与 `DT_SYMTAB` 哈希失配隐藏后门导出符号（Ghost Export，躲避依赖哈希表查表的扫描器）、以及伪造 `symoffset` 越界覆盖全局符号解析。请在当前仓库中实现一个可嵌入的 C++17 静态库（仅提供头文件与库接口，零第三方依赖，`-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警编译）：
+# ELF64 Dynamic Hash Auditor
 
-1. **ELF64 `PT_LOAD` / `PT_DYNAMIC` 解析与虚拟地址到文件偏移精确映射**：解析 ELF64 小端头与 Program Headers，建立基于 `PT_LOAD` 的 VA-to-FileOffset 映射器（拒绝段重叠与越界）；遍历 `PT_DYNAMIC` 中的 `Elf64_Dyn` 直至 `DT_NULL`，提取 `DT_SYMTAB`、`DT_SYMENT == 24`、`DT_STRTAB`、`DT_STRSZ`、`DT_HASH`、`DT_GNU_HASH` 与 `DT_VERSYM`，校验所有指向的表区间均落在合法只读 `PT_LOAD` 段内。
-2. **`DT_GNU_HASH` Bloom 过滤器、桶与链严格核验及防隐藏符号审计**：解析 16 字节头（`nbuckets >= 1`、`symoffset`、`bloom_size >= 1` 须为 2 的幂次、`bloom_shift < 64`）、64 位 Bloom 数组、32 位 `buckets[nbuckets]` 与 `chains[]`；自行实现 DJB 哈希（`h = h * 33 + c`）并逐桶验证：(a) 所有非零 `buckets[b]` 均满足 `buckets[b] >= symoffset` 且单调不减（拒绝乱序与指向 `symoffset` 之前的越界索引）；(b) 沿每条链遍历至最低位 `Bit 0 == 1` 结束符，确保链长不超出总符号数且恰好覆盖 `[symoffset, nsyms)` 的全部已导出符号，每个符号的 `DJB(name) % nbuckets == b` 且 `(chain_entry & ~1) == (DJB(name) & ~1)`；(c) 核对 Bloom 过滤器中对应两个比特位均已正确置位（拦截故意清零 Bloom 位使特定安全审计工具查不到恶意导出符号的隐藏攻击）；(d) 确认 `DT_SYMTAB` 中索引 `< symoffset` 的符号不包含未导出声明却带有效定义的异常隐藏导出。
-3. **传统 `DT_HASH`（SysV 哈希）链环路检测与双表一致性交叉核验**：当存在 `DT_HASH` 时，解析 `nbucket`/`nchain`、`bucket[]` 与 `chain[]`，使用已访问集合严格阻断 `chain[idx]` 指针环路与越界索引，验证所有 `Elf64_Sym` 的 `st_name < DT_STRSZ` 且以 `\0` 结尾，并交叉比对 `DT_HASH` 与 `DT_GNU_HASH` 可查找的全局导出符号集合完全一致（拦截双表视图不一致的幽灵符号走私）。
+一个零第三方依赖、可嵌入的 C++17 静态库，用于审计不受信任 ELF64
+小端可执行文件或共享库中的 `PT_DYNAMIC`、`DT_GNU_HASH`、`DT_HASH`、
+`DT_SYMTAB`、`DT_STRTAB` 与 `DT_VERSYM`。
 
-交付头文件、源码、构建配置与单元测试，覆盖合法 ELF64 动态库构造与双哈希表全量验证、Bloom 位清零隐藏符号拦截、`DT_GNU_HASH` 桶乱序/缺失终止位越界、`DT_HASH` 链环路阻断、双表符号视图不一致以及 `st_name` 越界无 NUL 终止等场景。
+## 构建
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
+
+库目标为 `elf_audit`，CMake 别名是 `elf_audit::elf_audit`。源码和测试均以
+`-std=c++17 -Wall -Wextra -Wconversion -Werror` 编译。
+
+## 接口
+
+```cpp
+#include "elf_audit/elf_audit.hpp"
+
+std::vector<std::uint8_t> image = LoadUntrustedFile();
+elf_audit::AuditReport report = elf_audit::audit_elf64(image);
+
+if (!report.ok) {
+  for (const auto& diagnostic : report.diagnostics) {
+    // diagnostic.code / offset / message
+  }
+}
+```
+
+`AuditReport` 同时返回完整动态符号数、GNU `symoffset`、是否有
+`DT_HASH`/`DT_VERSYM`，以及 GNU/SysV 两个哈希视图中的可查找全局导出集合。
+
+默认要求存在 `DT_GNU_HASH`，`DT_HASH` 可选，但符号总数必须来自 `DT_HASH`
+的 `nchain` 或匹配的 `SHT_DYNSYM` 大小，否则审计失败，避免尾部未入链符号
+借推导出的较小 `nsyms` 逃逸。若接受该弱保证，可显式允许从 GNU 链末端推导，
+报告会以 `symbol_count_inferred == true` 标记：
+
+```cpp
+elf_audit::AuditOptions options;
+options.require_authoritative_symbol_count = false;
+```
+
+## 审计边界
+
+- 只接受 ELF64 小端 `ET_EXEC`/`ET_DYN`，所有 Program Header、动态表和字符串
+  访问均有显式溢出检查与文件边界检查。
+- 建立 `PT_LOAD` 的 VA-to-file 映射，拒绝虚拟地址或文件范围重叠，并要求
+  `DT_SYMTAB`、`DT_STRTAB`、`DT_HASH`、`DT_GNU_HASH`、`DT_VERSYM` 完整落在
+  同一个只读（`PF_R` 且非 `PF_W`）`PT_LOAD` 中。
+- 严格校验 GNU 哈希头、2 的幂 Bloom 大小、`bloom_shift < 64`、桶头单调性、
+  桶索引范围、链终止位、链覆盖唯一性、DJB 哈希、Bloom 双位以及
+  `[symoffset, nsyms)` 完整覆盖。
+- 检测 `symoffset` 之前被抬高的已定义全局/弱符号，防止利用伪造偏移隐藏导出。
+- SysV 哈希先验证全部 bucket/chain 条目边界，再用全局访问集合阻断链环、自环
+  和跨桶合并，并逐符号复核 DJB 桶选择。
+- 全部动态符号的 `st_name` 必须满足 `st_name < DT_STRSZ` 且在字符串表范围内
+  存在 NUL 终止符。
+- 同时存在两张哈希表时，比较两张表中可查找的全局导出名称集合，拒绝 Ghost
+  Export 和双视图不一致。
+
+## 测试覆盖
+
+`tests/elf_audit_tests.cpp` 不依赖磁盘上的系统 ELF 文件或第三方测试框架，
+现场构造 ELF64 镜像，覆盖：
+
+- 合法 `.so` 风格镜像与 GNU/SysV 双哈希全量验证
+- Bloom 位清零的导出符号隐藏
+- GNU 桶头乱序
+- GNU 链缺失低位终止符并越界
+- SysV 链自环
+- GNU/SysV 导出视图不一致
+- `st_name` 越界与范围内无 NUL 终止
+- `symoffset` 之前隐藏全局定义
+- 哈希表落在可写 `PT_LOAD`
+- `PT_LOAD` 重叠
