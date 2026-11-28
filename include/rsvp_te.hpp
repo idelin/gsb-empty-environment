@@ -1,0 +1,6 @@
+#ifndef RSVP_TE_FORWARDING_HEADER_HPP
+#define RSVP_TE_FORWARDING_HEADER_HPP
+
+#include "mpls/rsvp_te.hpp"
+
+#endif  // RSVP_TE_FORWARDING_HEADER_HPP
