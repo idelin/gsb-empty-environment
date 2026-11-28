@@ -1,0 +1,7 @@
+服务端图像解析沙箱在处理不可信 TIFF/BigTIFF 文件（含 DNG/GeoTIFF 容器）前，需要静态审计原始字节流中的 IFD（Image File Directory）链表、标签（Tag）排序与 Strip/Tile 数据区间，阻断攻击者利用 IFD/SubIFD 指针环路死循环、偏移/字节数整数溢出、数据块回指覆盖头部或超大维度乘法溢出触发的解码器 OOB 读写与 DoS。请在当前仓库中实现一个可嵌入的 C++17 静态库（仅提供头文件与库接口，零第三方依赖，`-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警编译）：
+
+1. **Classic TIFF 与 BigTIFF 双字节序头部及 IFD 链表严格解析**：支持小端 `II`（`0x4949`）与大端 `MM`（`0x4D4D`），区分 Classic TIFF（魔数 `42`，32 位偏移，12 字节条目）与 BigTIFF（魔数 `43`，校验 `offset_size == 8` 且保留字为 0，64 位偏移，20 字节条目）；沿 `next_ifd_offset` 遍历主 IFD 链表，同时递归追踪 `SubIFDs`（Tag `330`）与 `ExifIFD`（Tag `34665`）子目录；使用已访问偏移集合与最大深度上限严格阻断任意 IFD/SubIFD 指针环路，并拒绝指向文件头内部或超出文件边界的 IFD 偏移。
+2. **IFD Tag 规范性与外置值区间防越界/重叠核验**：校验每个 IFD 内的 Tag ID 严格升序且无重复（防止双义性 Tag 覆盖攻击）、数据类型（1–18）合法、`count * type_size` 无 64 位乘法溢出；对无法内联（Classic > 4 字节、BigTIFF > 8 字节）的外置值偏移，校验 `[offset, offset + size)` 完全落在文件范围内且不与文件头或任何 IFD 元数据表区间重叠。
+3. **图像几何尺寸与 Strip/Tile 数据区间一致性审计**：提取 `ImageWidth`（256）、`ImageLength`（257）、`BitsPerSample`（258）、`SamplesPerPixel`（277），以及 Strip 模式（`StripOffsets` 273、`StripByteCounts` 279、`RowsPerStrip` 278）或 Tile 模式（`TileWidth` 322、`TileLength` 323、`TileOffsets` 324、`TileByteCounts` 325）；禁止同一 IFD 同时混用 Strip 与 Tile 或两者皆缺；校验偏移数组与长度数组计数严格一致且匹配几何划分预期数量，校验所有 Strip/Tile 区间不越界、无 64 位加法回绕、不覆盖 IFD 元数据，且检测不同 Strip/Tile 指向重叠字节区间的压缩炸弹/放大攻击。
+
+交付头文件、实现、构建配置与单元测试，覆盖大/小端 Classic TIFF 与 BigTIFF 合法解析、IFD 与 SubIFD 指针环路阻断、重复 Tag 走私、`count * type_size` 溢出、Strip 偏移越界回指头部以及 Tile 区间重叠放大攻击等测试场景。
