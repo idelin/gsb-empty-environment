@@ -1,0 +1,7 @@
+企业邮件安全网关在执行入站防钓鱼（BEC）认证时，需要对原始 RFC 5322 邮件字节流执行严格的 DKIM（RFC 6376）、SPF 与 DMARC（RFC 7489）联合校验，精准拦截攻击者利用重复 `From:` 头伪造发件人、DKIM `l=`（Body Length）参数截断追加恶意钓鱼正文、宽松/严格规范化（`relaxed`/`simple`）差异走私以及未签名的多 `Subject:`/`Reply-To:` 头覆盖攻击。请在当前仓库中实现一个可导入的 Go 包（零外部依赖，仅使用 Go 标准库）：
+
+1. **RFC 5322 原始邮件头/体分离与重复敏感头走私检测**：按 CRLF 精确切分原始邮件头与正文，正确处理折叠头（Folded Header，CRLF+WSP），保留原始字节与字段出现顺序；严格检测多个 `From:` 头（RFC 5322 仅允许 1 个）、`From:` 头内包含多个邮箱地址、空/畸形显示名注释混淆以及隐藏在未签名位置的重复 `From:`/`Subject:`/`Sender:` 头（经典的 Header Oversigning 绕过攻击）。
+2. **DKIM `simple`/`relaxed` 头体规范化与 `bh=`/`b=` 完整验签**：解析 `DKIM-Signature` 标签列表（`v=1`、`a=rsa-sha256`/`ed25519-sha256`、`c=header/body`、`d=`、`s=`、`h=`、`bh=`、`b=`、`t=`、`x=`、`l=`），拒绝未知必选标签缺失、重复标签、`h=` 未包含 `from`、过期签名（`x < now`）或弱算法（`rsa-sha1`）；完整实现 `simple` 与 `relaxed` 的 Header 与 Body 规范化算法（注意 `relaxed` 压缩连续 WSP、去行尾空格、去正文末尾多余空行，空正文在 `simple` 下为单个 CRLF 而 `relaxed` 下为空字节）；计算 `SHA-256(canon_body)` 与 `bh=` 比对，并按 `h=` 列表逆序（自底向上）消费匹配头字段以还原真实待签数据（拦截同名头从底部向上消费时顶部未签名恶意 `From:` 被 MUA 展示的漏洞），再用提供的公钥验证 `b=` 签名；若签名包含 `l=` 且 `l < len(canon_body)`，强制标记 `BODY_LENGTH_TRUNCATION_ATTACK` 并拒绝作为可信认证通过。
+3. **DMARC 对齐（Strict/Relaxed Organizational Domain）与联合决策引擎**：结合传入的 SPF 校验结果（MailFrom 域与结果）和所有 DKIM 验签结果，按 DMARC 记录（`v=DMARC1`、`p=`、`sp=`、`adkim=r/s`、`aspf=r/s`）使用公共后缀规则计算组织域（Organizational Domain），执行严格/宽松标识符对齐判定并输出最终策略动作（`pass`/`none`/`quarantine`/`reject`）与详细攻防诊断。
+
+交付 Go 包源码与 `go test` 单元测试，覆盖 `simple`/`relaxed` 双模式 RSA-SHA256 与 Ed25519 合法验签、双 `From:` 头 Oversigning 绕过拦截、`l=` 尾部追加钓鱼正文阻断、过期签名与 `rsa-sha1` 降级拒绝以及 DMARC 严格/宽松子域对齐边界测试。
