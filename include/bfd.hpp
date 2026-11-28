@@ -1,0 +1,6 @@
+#ifndef BFD_SHORT_FORWARDING_HEADER_HPP
+#define BFD_SHORT_FORWARDING_HEADER_HPP
+
+#include "bfd/bfd.hpp"
+
+#endif /* BFD_SHORT_FORWARDING_HEADER_HPP */

@@ -1,0 +1,6 @@
+#ifndef BFD_ROOT_FORWARDING_HEADER_HPP
+#define BFD_ROOT_FORWARDING_HEADER_HPP
+
+#include "include/bfd/bfd.hpp"
+
+#endif /* BFD_ROOT_FORWARDING_HEADER_HPP */
