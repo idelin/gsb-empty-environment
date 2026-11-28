@@ -1,0 +1,6 @@
+ARM64 机密计算与直通宿主机在加载设备 DMA 映射前，需要独立验证 SMMUv3 的流表（Stream Table）、上下文描述符（Context Descriptor）及 VMSAv8-64 Stage-1/Stage-2 嵌套页表，拦截恶意驱动利用 STE 旁路配置、PASID/SSID 越界或两阶段翻译叠加漏洞读写安全监控内存。请在当前仓库中实现一个可嵌入的 C++17 静态库（仅提供头文件与库接口，无外部依赖，使用 `-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警编译）：
+
+1. **两级 Stream Table（L1STD → 64 字节 STE）解析与配置合法性核验**：解析 `STRTAB_BASE_CFG`（支持 Linear 与 2-Level 模式及 Split 位宽）、L1 Stream Table Descriptor（`Span` 越界与 L2 表对齐检查）与 64 字节 STE；解析 `V`、`Config` 字段（明确拒绝 `0b100` Bypass 旁路模式，仅允许 Stage-1/Stage-2/Nested 隔离模式）、`S2VMID`、`S2TTB`、`S2T0SZ`、`S2TG`（4KB/16KB/64KB 粒度）与 `S1ContextPtr`、`S1CDMax`；检测不同安全域的 StreamID 复用相同 `S2VMID` 导致的 TLB 跨租户污染。
+2. **SubstreamID（SSID）与 64 字节 Context Descriptor（CD）表核验**：在启用 Stage-1 或 Nested 模式时，遍历 0..2^S1CDMax-1 范围内的线性或两级 CD 表，校验 `V`、`T0SZ`/`TG0`、`ASID`、`TTB0` 对齐、`EPD0`、`IPS` 输出物理地址位宽及保留位；拒绝非法 `TG0/T0SZ` 组合与越界 `IPS`。
+3. **Stage-1 与 Stage-2 嵌套地址翻译及保护区逃逸判定**：实现完整的 VMSAv8-64 页表遍历器（支持 4KB/16KB/64KB 粒度及 Block/Page 描述符与 Contiguous 位校验），在 Nested 模式下必须把 Stage-1 每一级表基址与最终输出 IPA 再经 Stage-2 翻译为最终 PA（包括 Stage-1 页表自身驻留页的 Stage-2 读权限核验），权限按 `S1 ∩ S2` 取严，禁止可写可执行（W+X）映射；遍历输出所有可达 PA 区间，精准报告落入安全保护物理区或未授权 MMIO 的违例（包含 Block 大页部分重叠与 64 位地址回绕）。
+4. **结构化的诊断报告与单元测试**：返回违例类型、StreamID、SSID、冲突 VA/IPA/PA 区间及各级描述符地址，配套覆盖 Bypass 绕过、两级 L1STD Span 越界、Stage-1 页表自身落在受保护 IPA、Nested 嵌套权限提升、跨安全域 VMID 复用与 16KB/64KB 大页边界逃逸的完整单元测试。
