@@ -1,7 +1,94 @@
-软件更新网关与终端反恶意软件引擎在解压 Windows `.cab`（Microsoft Cabinet，含补丁包与驱动包）归档前，需要直接对原始小端二进制结构（`CFHEADER`、`CFFOLDER`、`CFFILE`、`CFDATA`）做离线安全审计，阻断攻击者利用路径穿越（类似 CVE-2021-40444 恶意 CAB 解压写任意路径）、`CFFILE` 逻辑偏移回绕重叠、`CFDATA` 校验和伪造、超大解压尺寸炸弹或前置/后置 Polyglot 载荷绕过网关扫描。请在当前仓库中实现一个可嵌入的 C++17 静态库（仅提供头文件与库接口，零第三方依赖，自行实现 MS-CAB CSUM32 算法，`-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警编译）：
+# cab_audit
 
-1. **36 字节 `CFHEADER` 与可选保留字段严格解析**：校验 4 字节签名 `"MSCF"`、`reserved1 == 0`、`cbCabinet`（严格等于输入文件大小，拒绝尾部附带隐藏 Polyglot 字节）、`reserved2 == 0`、`coffFiles`、`reserved3 == 0`、`versionMinor == 3`、`versionMajor == 1`、`cFolders >= 1`、`cFiles >= 1`、`flags`（正确处理 `RESERVE_PRESENT 0x0004` 的 `cbCFHeader`/`cbCFFolder`/`cbCFData` 扩展尺寸；若存在 `PREV_CABINET`/`NEXT_CABINET` 标记多卷风险）；校验 `CFFOLDER` 表与 `CFFILE` 表不互相重叠且完全落于 `cbCabinet` 内。
-2. **`CFFOLDER` 与 `CFDATA` 块链边界及 CSUM32 校验和审计**：解析每条 `CFFOLDER`（`coffCabStart`、`cCFData`、`typeCompress` 仅允许已知合法值 None `0`/MSZIP `1`/Quantum `2`/LZX `3`），沿每个 Folder 顺序遍历全部 `cCFData` 个 `CFDATA` 块（`csum`、`cbData <= 32768 + 6144`、`cbUncomp <= 32768`）；实现规范 Microsoft CAB `CSUM32`（32 位异或校验和，含头部 `cbData`/`cbUncomp` 4 字节与数据体尾部不足 4 字节的大端残片处理），对每个 `csum != 0` 的块重算并核验；校验所有 Folder 的 `CFDATA` 物理区间互不重叠、不覆盖 Header/Folder/File 元数据区，且统计每个 Folder 的总压缩/总解压字节数拦截高压缩比炸弹。
-3. **`CFFILE` 逻辑区间一致性与路径穿越/多义性覆盖审计**：解析全部 `cFiles` 条 `CFFILE`（`cbFile`、`uoffFolderStart`、`iFolder` 必须 `< cFolders`、属性与以 `\0` 结尾的 `szName`），严格拦截：(a) 文件逻辑区间 `[uoffFolderStart, uoffFolderStart + cbFile)` 超出所属 Folder 的总解压字节数或发生 32 位回绕；(b) 路径包含 `..`、`\` 或 `/` 开头的绝对路径、驱动器盘符（`C:`）、NTFS ADS 冒号（`:`）或控制字符；(c) 规范化后出现大小写不敏感重名文件覆盖混淆。
+An embeddable, zero-dependency C++17 static library for offline security
+auditing of Microsoft Cabinet (`.cab`) archives. It parses the raw
+little-endian `CFHEADER` / `CFFOLDER` / `CFFILE` / `CFDATA` structures and
+rejects malicious or malformed images *before* any decompression takes place.
+There is no third-party dependency and the MS-CAB `CSUM32` checksum is
+implemented from scratch.
 
-交付头文件、源码、构建配置与单元测试，覆盖合法无压缩/多 Folder CAB 构造与 `CSUM32` 验证、尾部 Polyglot 走私、Folder `CFDATA` 物理区间重叠、`CFFILE` 逻辑区间越界回绕、`../` 与 `C:\Windows\System32` 路径穿越以及大小写重名覆盖拦截等攻防场景。
+## Threat model
+
+The auditor is built for software-update gateways and endpoint anti-malware
+engines that must defend against:
+
+- Path traversal / absolute-path extraction (CVE-2021-40444-style writes).
+- `CFFILE` logical offset wraparound and overlapping logical ranges.
+- Forged or corrupted `CFDATA` checksums.
+- Decompression bombs via inflated uncompressed size or compression ratio.
+- Leading/trailing polyglot payloads (e.g. hidden ZIP/PE bytes).
+- Multi-volume cabinet confusion and metadata/data region overlaps.
+
+## Layout
+
+- `include/cabaudit/cab_audit.h` — public API, status codes, report/config.
+- `src/cab_audit.cpp` — strict parser, CSUM32, all security checks.
+- `tests/cab_test_builder.h` — in-memory MSCF fixture builder (test only).
+- `tests/test_audit.cpp` — unit tests covering benign and hostile layouts.
+- `CMakeLists.txt` — static library target and CTest registration.
+
+## Building
+
+```sh
+cmake -S . -B build
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
+
+The library and tests compile cleanly with:
+
+```
+-std=c++17 -Wall -Wextra -Wconversion -Wsign-conversion -Werror -pedantic
+```
+
+## Public API
+
+```cpp
+#include "cabaudit/cab_audit.h"
+
+cabaudit::CabAuditConfig config;          // tunable bomb/multi-volume limits
+cabaudit::CabReport report =
+    cabaudit::auditBuffer(data, size, config);
+
+if (!report) {                           // operator bool: status == Ok
+    // report.status, report.detail, report.errorOffset describe the failure.
+}
+
+// Direct checksum access for embedding/testing:
+uint32_t sum = cabaudit::cfdataChecksum(cbData, cbUncomp, body);
+```
+
+`auditBuffer` never allocates output buffers or performs decompression, so it
+is safe to run on untrusted input inside a gateway pipeline. The returned
+`CabReport` includes per-folder compressed/uncompressed totals, compression
+ratios, and every parsed `CFFILE` entry on success.
+
+## Checks performed
+
+1. **CFHEADER (36 bytes) and reserves** — `MSCF` signature, zero reserved
+   DWORDs, `cbCabinet` strictly equal to the buffer length (rejects trailing or
+   leading polyglot bytes), version `1.3`, non-zero folder/file counts, known
+   flag bits, optional `RESERVE_PRESENT` extension sizes, and multi-volume
+   (`PREV_CABINET` / `NEXT_CABINET`) rejection. The `CFFOLDER` and `CFFILE`
+   tables must stay inside the cabinet and must not overlap.
+2. **CFFOLDER / CFDATA chains** — compression type restricted to
+   None/MSZIP/Quantum/LZX (with valid Quantum level and LZX window bits);
+   every block walked in order with `cbData <= 38912` and
+   `cbUncomp <= 32768`; CSUM32 recomputed for every non-zero `csum`; physical
+   block intervals must not overlap each other or any metadata region;
+   per-folder and aggregate compressed/uncompressed totals plus ratio enforce
+   bomb limits.
+3. **CFFILE logical ranges and paths** — `iFolder < cFolders`, no 32-bit
+   wraparound of `uoffFolderStart + cbFile`, logical ranges inside the folder's
+   uncompressed output and mutually non-overlapping, and path validation that
+   rejects `..`, leading `\`/`/`, drive letters (`C:`), NTFS ADS colons, and
+   control characters. Names are normalized (`/` to `\`, lowercased) to detect
+   case-insensitive duplicate-file overwrite confusion.
+
+## CSUM32
+
+Complete 4-byte words are XORed little-endian; a final 1–3 byte fragment is
+treated as the most-significant bytes of a word (big-endian tail), exactly as
+specified by MS-CAB. The `CFDATA` checksum seeds from the 4-byte
+`(cbData, cbUncomp)` prefix and then folds in the data body. A stored checksum
+of zero means "not supplied" and is not recomputed.
