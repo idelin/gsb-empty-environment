@@ -1,8 +1,129 @@
-移动应用分发安全网关在入库审核 Android APK 安装包时，需要对原始字节流执行 Android APK Signature Scheme v2/v3 结构完整性与防篡改审计，精准拦截 Janus（在 APK 头部拼接 DEX 载荷）、ZIP Central Directory / EOCD 偏移欺骗、APK Signing Block 重复 ID 走私以及 v3 签名回滚剥离等高危攻击。请在当前仓库中实现一个可嵌入的 C++17 静态库（仅提供头文件与库接口，零外部依赖，自行实现 SHA-256，`-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警编译）：
+# APK Signature Guard
 
-1. **ZIP EOCD 与 Central Directory 严格定位及防 Janus 头部拼接检查**：从文件末尾逆向定位合法的 End of Central Directory（EOCD，签名 `0x06054B50`），校验注释长度严格到达文件末尾（拒绝 EOCD 尾部附加走私字节、多 EOCD 签名歧义或 ZIP64 伪造），提取 `central_dir_offset` 与 `central_dir_size` 并验证 `central_dir_offset + central_dir_size == eocd_offset`；验证文件偏移 `0` 处必须直接为首个 Local File Header（`0x04034B50`），拒绝文件头前置任意非 ZIP 字节（如 `dex
-035\0` 的 Janus 攻击），并检查 Central Directory 中所有条目与 Local File Header 一一对应且无隐藏未索引间隙。
-2. **APK Signing Block 精确解析与 ID 走私检测**：紧邻 `central_dir_offset` 之前定位 16 字节魔数 `"APK Sig Block 42"` 与前后两个 64 位 `size_of_block` 字段，严格校验前后两处尺寸完全一致、计算出的块起始偏移不回绕且不侵入前面的 ZIP 条目区；顺序解析块内所有 `(uint64 len, uint32 id, bytes value)` 键值对，拒绝长度溢出、未消费尾部字节、重复出现的 v2（`0x7109871a`）或 v3（`0xf05368c0`）签名块 ID，以及块内夹带非法高危填充/未声明超长块。
-3. **1MB 分块 Merkle 摘要重算与 v2/v3 签名属性核验**：严格按 Android APK Signature Scheme v2/v3 规范实现三段内容摘要计算：将 Section 1（`[0, signing_block_offset)`）、Section 3（Central Directory）与 Section 4（将 `central_dir_offset` 临时改写为 `signing_block_offset` 后的 EOCD）分别按 1MB（`1048576` 字节）切片，每片计算 `SHA-256(0xa5 || uint32_le(chunk_len) || chunk_bytes)`，再计算顶层摘要 `SHA-256(0x5a || uint32_le(total_chunks) || concat(chunk_digests))`；解析 v2/v3 Signer 长度前缀结构中的 `signed_data` 摘要列表与 `additional_attributes`，核对计算摘要与声明摘要是否一致，并检测存在 v2 签名时的 `0x3ba06f8c`（v3 剥离防护属性）是否被恶意移除。
+`apk_signature_guard` 是一个零外部依赖的 C++17 静态库，用于在内存中审计
+Android APK 的 ZIP 布局、APK Signing Block、APK Signature Scheme v2/v3
+签名结构以及 Android 三段式 1 MiB 分块内容摘要。
 
-交付头文件、源码、构建配置与单元测试，覆盖合法 v2/v3 APK 摘要验证、Janus 头部拼接 DEX 检测、EOCD 尾部夹带字节、Signing Block 前后尺寸不一致、重复 v2 ID 走私、v3 剥离属性缺失及单字节修改 ZIP 内容触发的 1MB 块摘要失配等场景。
+输入只读，不会改写调用方缓冲区。库自行实现 SHA-256，不依赖 OpenSSL、zlib
+或任何第三方库。
+
+## 构建与测试
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+```
+
+库目标为 `apk_signature_guard`，CMake alias 为
+`apkguard::apk_signature_guard`。源码及测试统一使用
+`-std=c++17 -Wall -Wextra -Wconversion -Werror` 编译。
+
+## API
+
+```cpp
+#include "apk_signature_verifier.h"
+
+std::vector<std::uint8_t> apk = LoadUntrustedApk();
+const apkguard::VerificationResult result =
+    apkguard::VerifyApkSignatureV2V3(apk);
+
+if (!result.ok()) {
+  // result.error / result.message 可用于网关审计日志和拦截策略。
+  return;
+}
+
+// result.content_digest         计算得到的 SHA-256 顶层内容摘要
+// result.signing_block_offset   APK Signing Block 起始偏移
+// result.central_directory_offset
+// result.eocd_offset
+// result.signer_count
+// result.has_v2_signature / result.has_v3_signature
+```
+
+也可直接传入 `(const std::uint8_t* data, std::size_t size)`。
+
+`VerificationErrorName()` 返回稳定的错误码名称，适合审计日志。
+
+## 审计内容
+
+### ZIP 定位与 Janus 防护
+
+- 仅接受注释长度严格到达文件末尾的唯一 EOCD（`0x06054B50`）。
+- 拒绝 EOCD 尾部附加字节、多个 EOCD 签名造成的定位歧义，以及 ZIP64
+  sentinel/locator。
+- 强制 `central_dir_offset + central_dir_size == eocd_offset`。
+- 文件偏移 0 必须直接是 Local File Header（`0x04034B50`）。
+- Central Directory 必须完整、连续地覆盖其声明区间。
+- 所有 Central Directory 条目必须与 Local File Header 一一对应，文件名、
+  flags、method、CRC 和大小一致；Local File Header 必须从 0 开始连续排列，
+  不允许隐藏的未索引间隙或重叠。
+
+### APK Signing Block
+
+- 从 Central Directory 偏移向前校验 16 字节魔数 `APK Sig Block 42`。
+- 校验前后两个 64 位 `size_of_block` 完全一致，尺寸不回绕、不越过文件起点，
+  且块起点必须正好位于最后一个 ZIP 条目之后。
+- 顺序消费全部 `(uint64 len, uint32 id, value)` 对，拒绝长度下溢/溢出、
+  未消费尾部数据、非法截断和重复的 v2 `0x7109871a` / v3 `0xf05368c0` ID。
+- 允许规范允许的未知扩展 ID，但不会跳过任何未声明字节。
+
+### v2/v3 内容摘要
+
+按 Android 规范独立处理以下三段：
+
+1. `[0, signing_block_offset)`
+2. Central Directory 原始字节
+3. EOCD（将其中 `central_dir_offset` 临时替换为
+   `signing_block_offset`）
+
+每段按 `1048576` 字节切片，计算：
+
+```text
+chunk_digest = SHA-256(0xa5 || uint32_le(chunk_length) || chunk)
+content_digest = SHA-256(0x5a || uint32_le(total_chunks) || chunk_digests)
+```
+
+随后解析 v2/v3 每个 signer 的长度前缀结构，包括 `signed_data`、digests、
+certificates、additional attributes、signatures、public key，以及 v3 的
+内层/外层 SDK 范围，并逐项比对声明摘要与重算摘要。
+
+当前实现覆盖 SHA-256 系列 APK 签名算法 ID（RSA-PSS、RSA PKCS#1 v1.5、
+ECDSA、DSA 及 verity 变体）。SHA-512 或其他未知摘要算法返回
+`kUnsupportedDigestAlgorithm`。
+
+### v3 回滚/剥离防护
+
+采用网关严格策略：
+
+- 每个 v2 signer 必须带有 `0x3ba06f8c` 防剥离属性。
+- 存在 v2 签名时，v3 签名块也必须存在。
+- 缺少属性返回 `kV3StrippingAttributeMissing`；v2 属性声明了 v3 但 v3
+  块被移除时返回 `kV3SignatureStripped`。
+
+该策略意味着仅含 v2 的旧 APK 会被拒绝。这是为了防止攻击者删除 v3 块后
+降级到仍可通过摘要校验的 v2 签名。
+
+## 测试覆盖
+
+测试程序自行生成结构完整的 v2+v3 APK，并覆盖：
+
+- 合法 v2+v3、v3-only 摘要验证，以及带 ZIP data descriptor 的条目
+- 超过 1 MiB 的跨块内容以及单字节篡改导致的摘要失配
+- Janus `dex\n035\0` 头部拼接
+- EOCD 尾部夹带字节、多 EOCD 歧义
+- Central Directory / EOCD 偏移欺骗
+- Signing Block 前后尺寸不一致
+- 重复 v2 / v3 block ID 走私
+- 非法 pair 长度溢出
+- v3 防剥离属性缺失与 v3 block 被剥离
+- ZIP64 伪造
+- SHA-256 标准测试向量（含一百万个 `a`）
+- 随机字节变异与截断输入的崩溃/越界冒烟测试
+
+## 安全边界
+
+该库验证签名块的结构、内容摘要和回滚防护属性，但不执行 RSA/ECDSA/DSA
+公钥密码学验签，也不校验证书链、信任锚或 Android 签名身份。因此它适合作为
+APK 预处理/防篡改审计层；若网关需要确认“由谁签名”，仍需在可信环境中增加
+X.509 证书链和公钥签名验证。
