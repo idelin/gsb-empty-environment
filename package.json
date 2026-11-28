@@ -2,7 +2,64 @@
   "name": "ps-48bdfe98d7",
   "private": true,
   "type": "module",
+  "main": "./index.js",
+  "types": "./index.ts",
+  "exports": {
+    ".": {
+      "types": "./index.ts",
+      "import": "./index.js",
+      "default": "./index.js"
+    },
+    "./stream": {
+      "types": "./src/stream.ts",
+      "import": "./src/stream.js",
+      "default": "./src/stream.js"
+    },
+    "./consumer": {
+      "types": "./src/consumer.ts",
+      "import": "./src/consumer.js",
+      "default": "./src/consumer.js"
+    },
+    "./engine": {
+      "types": "./src/engine.ts",
+      "import": "./src/engine.js",
+      "default": "./src/engine.js"
+    },
+    "./jetstream": {
+      "types": "./src/jetstream.ts",
+      "import": "./src/jetstream.js",
+      "default": "./src/jetstream.js"
+    },
+    "./store": {
+      "types": "./src/store.ts",
+      "import": "./src/store.js",
+      "default": "./src/store.js"
+    },
+    "./types": {
+      "types": "./src/types.ts",
+      "import": "./src/types.js",
+      "default": "./src/types.js"
+    },
+    "./subjects": {
+      "types": "./src/subjects.ts",
+      "import": "./src/subjects.js",
+      "default": "./src/subjects.js"
+    },
+    "./errors": {
+      "types": "./src/errors.ts",
+      "import": "./src/errors.js",
+      "default": "./src/errors.js"
+    },
+    "./config": {
+      "types": "./src/config.ts",
+      "import": "./src/config.js",
+      "default": "./src/config.js"
+    },
+    "./package.json": "./package.json"
+  },
   "scripts": {
-    "test": "node --experimental-strip-types --test"
+    "build": "tsc",
+    "test": "tsc --noEmitOnError false; node --test --test-reporter=spec",
+    "typecheck": "tsc --noEmit"
   }
 }
