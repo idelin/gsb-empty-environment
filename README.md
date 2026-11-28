@@ -1,0 +1,7 @@
+证书透明度（CT）监控与客户端验签组件需要对公开日志返回的 Signed Certificate Timestamp（SCT v1）、Signed Tree Head（STH）以及 Merkle 树包含证明（Audit Path）与一致性证明（Consistency Proof）执行离线密码学核验，防止恶意日志运营方制造分裂视图（Split-View Attack）、伪造 Merkle 内部节点/叶节点前缀碰撞（Second-Preimage Attack）或签发超前/篡改时间戳的虚假 SCT。请在当前仓库中实现一个可导入的 Go 包（零外部依赖，仅使用 Go 标准库）：
+
+1. **RFC 6962 域分离 Merkle Hash Tree 审计路径与一致性证明**：严格实现域分离哈希规则：`MTH({}) = SHA-256()`、叶节点 `SHA-256(0x00 || leaf_bytes)`、内部节点 `SHA-256(0x01 || left || right)`（杜绝内部节点被伪装成叶节点的二次原像攻击）；完整实现：(a) `VerifyInclusionProof(leafIndex, treeSize, leafHash, auditPath, rootHash)`（拒绝 `leafIndex >= treeSize`、`treeSize == 0`、多余或缺失路径节点，精确按二进制位划分左右子树）；(b) `VerifyConsistencyProof(firstSize, secondSize, firstRoot, secondRoot, proof)`（完整处理 `firstSize == secondSize`、`firstSize` 为 2 的幂次与非 2 的幂次分支，验证旧树根与新树根完全由同一前缀序列扩展而来，阻断分裂视图篡改历史日志）。
+2. **SCT v1 与 STH 原始二进制编解码及签名验证**：按 RFC 6962 大端格式编解码 `SignedCertificateTimestamp`（`sct_version == 0`、32 字节 `LogID == SHA-256(LogSPKI)`、64 位 `timestamp`、变长 `extensions`、`digitally-signed` 结构），支持普通证书（`x509_entry = 0`）与预证书（`precert_entry = 1`，绑定 `issuer_key_hash` 与移除 Poison 扩展后的 `TBSCertificate`）两种 `MerkleTreeLeaf` 序列化；按规范构造 `certificate_timestamp` 与 `tree_hash` 待签字节流，使用日志 ECDSA P-256 / RSA 公钥验签。
+3. **客户端多日志 SCT 策略与防分裂视图监控核验**：验证单个证书携带的 SCT 集合满足：(a) 所有 SCT 时间戳不超过当前时间（允许配置时钟偏移）且无重复 `LogID`；(b) 来自至少 N 个不同日志运营方（Operator Diversity）的有效 SCT；(c) 对同一日志在不同时间采集的多份 STH 强制要求单调增长且能通过一致性证明，否则触发 `SPLIT_VIEW_DETECTED` 严重告警。
+
+交付 Go 包源码与 `go test` 单元测试，覆盖小/中/非 2 次幂规模 Merkle 树的包含证明与一致性证明、叶/内节点前缀混淆攻击拦截、篡改历史叶节点触发一致性证明失败、SCT 重复 LogID 与未来时间戳拒绝、以及两份冲突 STH 触发分裂视图告警等场景。
