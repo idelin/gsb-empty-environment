@@ -2,7 +2,16 @@
   "name": "ps-8e26199c38",
   "private": true,
   "type": "module",
+  "main": "./index.ts",
+  "types": "./index.ts",
+  "exports": {
+    ".": "./index.ts",
+    "./qpack": "./qpack.ts",
+    "./src/index": "./src/index.ts",
+    "./src/qpack": "./src/qpack.ts"
+  },
   "scripts": {
-    "test": "node --experimental-strip-types --test"
+    "test": "tsc -p tsconfig.test.json && node --test .test-build/test/*.test.js",
+    "typecheck": "tsc --noEmit"
   }
 }
