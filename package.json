@@ -1,0 +1,8 @@
+{
+  "name": "ps-48bdfe98d7",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --experimental-strip-types --test"
+  }
+}
