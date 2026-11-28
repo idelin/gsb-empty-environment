@@ -1,0 +1,7 @@
+轻量级 Type-1 Hypervisor 在执行 `VMLAUNCH` 前需要对每个 vCPU 的 VMCS 控制快照、EPT（Extended Page Table）4 级页表以及 4KB MSR/I/O 位图做上线前安全门禁核验，防止配置遗漏让客户机直接读写宿主敏感 MSR（如 `IA32_LSTAR`/`IA32_SYSENTER_EIP`/`IA32_PAT`）、绕过特权端口拦截或借 EPT 大页/内存类型映射破坏 Hypervisor 内存隔离。请在当前仓库中实现一个可嵌入的 C++17 静态库（仅提供头文件与库接口，无外部依赖，`-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警编译）：
+
+1. **VMCS 控制字段与一致性核验**：解析原始 VMCS 控制快照结构（Pin-Based、Primary/Secondary Processor-Based、VM-Exit、VM-Entry Controls、CR0/CR4 Guest/Host Mask 与 Read Shadow、EPTP 指针、VPID），依据宿主能力 MSR（`IA32_VMX_TRUE_*_CTLS` 必 0 / 必 1 掩码）验证所有控制位合法性；强制检查必须开启 EPT、MSR Bitmaps、I/O Bitmaps、`Host Address-Space Size`，且禁止暴露 unrestricted 宿主机特权指令（如必须拦截 `VMXON`/`INVD`/`WBINVD` 或按策略拦截 `RDMSR`/`WRMSR`）；验证 `EPTP` 的内存类型（WB）、页表步长（4 级）及保留位为零。
+2. **4 级 EPT 页表遍历与权限/隔离核验**：从物理内存回调按位解析 PML4E→PDPTE→PDE→PTE（支持 1GB/2MB 大页与 4KB 页），校验 Intel SDM 定义的非法权限组合（例如 `W=1 && R=0` 的 EPT Misconfiguration、非法 Memory Type 编码 `2/3/7`、保留位非零、超出 `MAXPHYADDR`）；按路径计算有效 R/W/X 权限并执行全 GPA 空间区间合并，拦截任意指向 Hypervisor 保护内存、VMCS 区域、MSR/I/O 位图自身物理页或未授权 MMIO 的 EPT 映射（含 2MB/1GB 大页跨边界覆盖），并检测不同 VM 共享可写物理页的跨租户隔离违例。
+3. **4KB MSR Bitmap 与 8KB I/O Bitmap 精确位图审计**：按 Intel SDM 布局解析 4KB MSR Bitmap（0x00000000–0x00001FFF 读/写与 0xC0000000–0xC0001FFF 读/写四个 1KB 区域）和 8KB I/O Bitmap A/B（端口 `0x0000`–`0xFFFF`）；对照传入的宿主敏感 MSR 集合与受限 I/O 端口区间（如 PIC/PCI 配置口 `0xCF8–0xCFF`/CMOS `0x70–0x71`），确认所有敏感 MSR 的写拦截位（及策略要求读拦截的位）与受限端口位均置为 `1`，拒绝任何未拦截的透传窗口（含跨字节/跨 4KB 边界的端口访问）。
+
+提供头文件、源码、构建配置与单元测试，覆盖合法 VMCS+EPT+位图配置、EPT `W=1,R=0` 误配、2MB 大页覆盖 VMCS 物理页、跨 VM 可写页别名、`IA32_LSTAR` 写位漏置 0 及 PCI 配置端口 `0xCF8` 透传逃逸等攻防测试。
