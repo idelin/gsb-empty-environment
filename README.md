@@ -1,1 +1,125 @@
-DeepSpeed ZeRO-3 通过把每个模型参数按数据并行度 `DP` 切分为分片、仅在算子前向/反向执行瞬间按需 `AllGather` 恢复完整参数并在算子结束后立即释放（`Partition`）来突破单卡显存极限。运行时状态机极易在三处引发显存爆炸（OOM）或梯度丢失：1）**共享参数（Tied Weights，如 Embedding 与 LM Head 共享同一参数）与多子模块并发引用**：同一参数被多个活跃算子或预取窗口同时持有时，必须通过 `active_sub_module_count` 引用计数保护，绝不可在前一个算子结束时误释放仍在被后续算子使用的参数！2）**严格显存上限（`max_live_parameters` / `max_reuse_distance`）与预取协调**：前向推进时提前异步 `AllGather` 后续 `prefetch_bucket_size` 内的参数，若存活完整参数量触及 `max_live_parameters` 须按释放距离优先逐出不再即将复用的非活跃参数（`NOT_AVAILABLE`），但绝不可驱逐处于 `INFLIGHT` 或活跃引用的参数；3）**反向梯度分桶（Gradient Bucket）与 `ReduceScatter` 同步屏障**：反向阶段参数释放前必须先等待其梯度计算完成并写入连续 `ReduceBucket`，支持梯度累积步数（`grad_accum_steps`：非最后一步仅本地累加不触发同步，或在 `overlap_comm` 下分桶满即异步 `ReduceScatter` 到对应 Owner Rank 分片！），步末未满桶强制冲刷并清空。为分布式训练框架交付可导入的零外部依赖 Go ZeRO-3 参数生命周期与梯度分桶协调包。规则：1）维护每个参数的精确状态机（`NOT_AVAILABLE`/`INFLIGHT`/`AVAILABLE`）、Owner 分片映射、活跃引用计数、预取队列及 `live_param_elements` 实时账本；2）实现前向与反向每层的 `PreHook`/`PostHook` 调度：处理权重共享引用叠加、前瞻预取与 `max_live_parameters` 预算驱逐（高复用距离优先释放，确保永不超显存上限且不驱逐活跃参数！）；3）实现反向 `ReduceBucket` 分桶管理：支持跨多个 `grad_accum_steps` 正确累加梯度、`overlap_comm` 满桶异步 `ReduceScatter` 归属分片合并、超大单参数独立桶处理及步末强制 `Flush` 屏障；4）提供单步完整 `DP` 多 Rank 数值守恒验证接口：确保所有参数在步末全部恢复 `NOT_AVAILABLE`、各 Rank 分片累加梯度总和与全量无分片基线精确相等。验收覆盖共享权重（Tied Weights）防提前释放、`max_live_parameters` 预算下按复用距离精确驱逐、多步梯度累积与满桶/尾桶 `ReduceScatter` 数值守恒以及异常步回滚清理。
+# zero3
+
+Dependency-free Go implementation of the ZeRO-3 parameter lifecycle and
+gradient reduce-bucket coordination described by DeepSpeed.  The module can be
+imported from either path:
+
+```go
+import zero3 "prescreen.local/ps-e3f09bacce"
+// or
+import zero3 "prescreen.local/ps-e3f09bacce/zero3"
+```
+
+## Runtime model
+
+Each parameter owns one contiguous shard per data-parallel rank.  A full copy
+exists only between an AllGather and its matching Partition:
+
+```text
+NOT_AVAILABLE --AllGather--> INFLIGHT --completion--> AVAILABLE --Partition--> NOT_AVAILABLE
+```
+
+`Engine.LiveParamElements()` is the real-time ledger for full-parameter
+elements in `INFLIGHT` or `AVAILABLE`.  `Engine.CheckInvariants()` validates the
+ledger, state, reference counts, and configured caps.
+
+`active_sub_module_count` is tracked independently from the prefetch
+reservation count.  A tied weight remains resident when any sibling module still
+holds it, and a future use inside the prefetch window gets its own reservation.
+Neither an active parameter nor an `INFLIGHT` gather is ever an eviction
+candidate.
+
+## Lifecycle and prefetch
+
+```go
+eng, _ := zero3.New(zero3.Config{
+    DataParallelSize:     4,
+    MaxLiveParameters:    1 << 20, // element budget
+    MaxReuseDistance:     8,
+    PrefetchBucketSize:   3,       // distinct parameters ahead
+    GradAccumSteps:       4,
+    OverlapComm:          true,
+    AsyncReduce:          true,
+    ReduceBucketElements: 1 << 16,
+})
+
+eng.AddParameter("embed", 32000*4096)
+eng.AddParameter("lm_head", 32000*4096)
+eng.AddLayer("block0", "embed")
+eng.AddLayer("head", "lm_head")
+
+for i := range eng.Layers() {
+    if err := eng.PreHook(i); err != nil { ... }
+    if err := eng.PostHook(i); err != nil { ... }
+}
+```
+
+`PreHook`, `PostHook`, `PreHookBackward`, and `PostHookBackward` accept a layer
+index, layer name, `*Layer`, parameter name, `*Parameter`, `[]string`, or a
+gradient map.  Calling them repeatedly for layers that share a parameter
+increments/decrements the module reference count correctly.
+
+The prefetch window is bounded by `PrefetchBucketSize` (parameter count) or
+`PrefetchBucketElements`.  If a required gather would exceed
+`MaxLiveParameters`, idle `AVAILABLE` parameters are evicted in descending
+reuse-distance order.  If no legal candidate exists,
+`ErrLiveParameterBudget` is returned rather than exceeding the cap.  A prefetch
+that cannot fit is skipped; it never evicts a nearer future use to make room
+for a farther one.
+
+## Reduce buckets
+
+```go
+grads, _ := zero3.NewGradManager(cfg, specs)
+grads.AddGradient("embed", fullLocalGrad) // accumulated locally
+...
+if err := grads.EndMicroStep(); err != nil { ... } // final step flushes
+```
+
+Each bucket has a contiguous `Entries` layout.  A parameter larger than
+`ReduceBucketElements` receives its own `Oversized` bucket.  With
+`GradAccumSteps > 1`, non-final micro-steps only accumulate locally unless
+`OverlapComm` is enabled; then full/sealed buckets begin ReduceScatter at the
+micro-step boundary.  The final micro-step seals the tail bucket, waits for
+all reductions, snapshots the result, and clears the working set.  `Flush()`
+performs the same step-end barrier on demand.
+
+For a real multi-rank group, `DPGradientGroup` shares bucket identity
+`(cycle, bucket ID)` across ranks.  Reductions are idempotent, and each
+bucket's local gradient buffer is consumed atomically so an asynchronous
+reduction cannot race a later micro-step.
+
+## Exact DP verification
+
+```go
+report, err := zero3.RunDPAccumulation(cfg, specs, steps)
+if err != nil {
+    // report contains per-parameter mismatches and MaxAbsDiff
+}
+```
+
+`steps[microStep][rank]` contains full local gradients.  The verifier:
+
+- independently sums every rank's full local gradients to form the unsharded
+  baseline;
+- concatenates the owner shards produced by ReduceScatter;
+- requires exact element-by-element equality (not an epsilon comparison);
+- requires every engine to finish with all parameters in `NOT_AVAILABLE`;
+- reports `AllNotAvailable`, `ShardsMatch`, per-parameter status, and
+  `MaxAbsDiff`.
+
+`RunDPStep` is the single-micro-step form.  `Engine.RunStep` and
+`DPGradientGroup.Reset` provide exception rollback: references, prefetches,
+buckets, pending local gradients, and live ledgers are cleared.
+
+## Verification suite
+
+The repository includes acceptance-style tests for tied weights, active
+reference protection, nearest-first prefetch under a hard live budget,
+reuse-distance eviction, oversized/tail buckets, multi-step accumulation,
+overlap async ReduceScatter, uneven shards, exact DP conservation, and
+rollback cleanup.
+
+```sh
+go test ./... -race
+```
