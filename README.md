@@ -1,7 +1,105 @@
-企业邮件安全网关在执行入站防钓鱼（BEC）认证时，需要对原始 RFC 5322 邮件字节流执行严格的 DKIM（RFC 6376）、SPF 与 DMARC（RFC 7489）联合校验，精准拦截攻击者利用重复 `From:` 头伪造发件人、DKIM `l=`（Body Length）参数截断追加恶意钓鱼正文、宽松/严格规范化（`relaxed`/`simple`）差异走私以及未签名的多 `Subject:`/`Reply-To:` 头覆盖攻击。请在当前仓库中实现一个可导入的 Go 包（零外部依赖，仅使用 Go 标准库）：
+# mailauth
 
-1. **RFC 5322 原始邮件头/体分离与重复敏感头走私检测**：按 CRLF 精确切分原始邮件头与正文，正确处理折叠头（Folded Header，CRLF+WSP），保留原始字节与字段出现顺序；严格检测多个 `From:` 头（RFC 5322 仅允许 1 个）、`From:` 头内包含多个邮箱地址、空/畸形显示名注释混淆以及隐藏在未签名位置的重复 `From:`/`Subject:`/`Sender:` 头（经典的 Header Oversigning 绕过攻击）。
-2. **DKIM `simple`/`relaxed` 头体规范化与 `bh=`/`b=` 完整验签**：解析 `DKIM-Signature` 标签列表（`v=1`、`a=rsa-sha256`/`ed25519-sha256`、`c=header/body`、`d=`、`s=`、`h=`、`bh=`、`b=`、`t=`、`x=`、`l=`），拒绝未知必选标签缺失、重复标签、`h=` 未包含 `from`、过期签名（`x < now`）或弱算法（`rsa-sha1`）；完整实现 `simple` 与 `relaxed` 的 Header 与 Body 规范化算法（注意 `relaxed` 压缩连续 WSP、去行尾空格、去正文末尾多余空行，空正文在 `simple` 下为单个 CRLF 而 `relaxed` 下为空字节）；计算 `SHA-256(canon_body)` 与 `bh=` 比对，并按 `h=` 列表逆序（自底向上）消费匹配头字段以还原真实待签数据（拦截同名头从底部向上消费时顶部未签名恶意 `From:` 被 MUA 展示的漏洞），再用提供的公钥验证 `b=` 签名；若签名包含 `l=` 且 `l < len(canon_body)`，强制标记 `BODY_LENGTH_TRUNCATION_ATTACK` 并拒绝作为可信认证通过。
-3. **DMARC 对齐（Strict/Relaxed Organizational Domain）与联合决策引擎**：结合传入的 SPF 校验结果（MailFrom 域与结果）和所有 DKIM 验签结果，按 DMARC 记录（`v=DMARC1`、`p=`、`sp=`、`adkim=r/s`、`aspf=r/s`）使用公共后缀规则计算组织域（Organizational Domain），执行严格/宽松标识符对齐判定并输出最终策略动作（`pass`/`none`/`quarantine`/`reject`）与详细攻防诊断。
+`mailauth` 是一个仅依赖 Go 标准库的入站邮件认证包，覆盖 RFC 5322 原始字节解析、
+RFC 6376 DKIM 验签和 RFC 7489 DMARC 对齐决策。包本身不执行 DNS、SPF 查询或网络
+I/O；SPF 结果、DKIM 公钥和 DMARC 记录由网关在调用前解析后传入。
 
-交付 Go 包源码与 `go test` 单元测试，覆盖 `simple`/`relaxed` 双模式 RSA-SHA256 与 Ed25519 合法验签、双 `From:` 头 Oversigning 绕过拦截、`l=` 尾部追加钓鱼正文阻断、过期签名与 `rsa-sha1` 降级拒绝以及 DMARC 严格/宽松子域对齐边界测试。
+## 安全模型
+
+- 邮件头/体严格按 CRLF 切分，`HeaderField.Raw` 保留折叠头及原始字节，字段顺序不变。
+- `From:` 必须恰好出现一次，且只能包含一个合法邮箱；显示名/注释内嵌地址、显式空显示名、
+  group 语法、多邮箱列表和重复单例头均会产生 critical finding。
+- DKIM 支持 `simple`/`relaxed` 的头体规范化、RSA-SHA256、Ed25519-SHA256、折叠 `b=`、
+  `h=` 逆序自底向上消费头字段，以及 RFC 6376 的空头（oversigning）语义。
+- `l=` 截断签名即使 `b=` 与 `bh=` 均验证成功，也会被标记
+  `BODY_LENGTH_TRUNCATION_ATTACK`，且不能成为可信 pass。
+- 对未完全被 `h=` 覆盖的重复 `From:`/`Subject:`/`Sender:`/`Reply-To:` 等敏感头，
+  标记 `HEADER_OVERSIGNING_ATTACK`。
+- DMARC 使用 strict/relaxed 标识符对齐；`sp=` 对组织域子域生效；无 DMARC 记录时
+  认证信息仍记录，但最终 disposition 为 `none`。
+- 结构化走私或截断/oversigning 攻击会让联合引擎强制返回 `reject`，即使发布策略是
+  `p=none`。
+
+## 快速使用
+
+```go
+package main
+
+import (
+	"crypto"
+	"fmt"
+	"time"
+
+	mailauth "formal.local/w29-6fd757e2c5"
+)
+
+func gateway(raw []byte, spf mailauth.SPFResult, dmarcText string, keys map[string]crypto.PublicKey) {
+	record, err := mailauth.ParseDMARCRecord(dmarcText)
+	if err != nil {
+		panic(err)
+	}
+
+	result, err := mailauth.Authenticate(raw, mailauth.AuthenticateOptions{
+		Now:         time.Now(),
+		SPF:         spf,
+		DMARC:       record,
+		KeyResolver: mailauth.MapKeyResolver(keys),
+	})
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(result.Action) // pass / none / quarantine / reject
+}
+```
+
+也可以分步调用：
+
+```go
+message, err := mailauth.ParseMessage(raw)
+audit := mailauth.AuditMessage(message)
+
+dkimResults := mailauth.VerifyAllDKIM(message, keyResolver, time.Now())
+for _, result := range dkimResults {
+	// result.Pass 仅在密码学校验、bh= 和攻击检查都通过时为 true。
+}
+
+policy, err := mailauth.ParseDMARCRecord("v=DMARC1; p=reject; adkim=s; aspf=r")
+dmarc := mailauth.EvaluateDMARC(mailauth.DMARCInput{
+	FromDomain: audit.FromDomain,
+	Record:     policy,
+	SPF:        spf,
+	DKIM:       dkimResults,
+})
+```
+
+## 关键结果字段
+
+- `DKIMResult.SignatureValid`：仅表示 `b=` 密码学校验通过。
+- `DKIMResult.BodyHashValid`：`SHA-256(canon_body)`（含 `l=` 前缀语义）与 `bh=` 一致。
+- `DKIMResult.Pass` / `.Trusted`：仅在没有过期、弱算法、截断或 oversigning 攻击时通过。
+- `DKIMResult.AttackCodes`：稳定攻击代码，包括
+  `BODY_LENGTH_TRUNCATION_ATTACK`、`HEADER_OVERSIGNING_ATTACK`。
+- `DMARCEvaluation.Action`：`pass`、`none`、`quarantine`、`reject`。
+- `AuthenticationResult.Findings`：聚合解析、DKIM、DMARC 和最终处置诊断。
+
+## 公共后缀
+
+`OrganizationalDomain` 使用内置的公共后缀规则表计算组织域。单标签 TLD 默认作为公共后缀，
+并内置常见多级后缀（如 `co.uk`、`com.au`、`co.jp`、`com.br`、`example.co.uk` 场景）。
+如需覆盖完整 IANA PSL 的私有后缀，可在调用方替换/扩展该规则表。
+
+## 测试
+
+```sh
+go test ./...
+go vet ./...
+```
+
+测试使用运行时生成的 RSA-2048 与 Ed25519 密钥，覆盖：
+
+- RSA/Ed25519 的 `simple`/`relaxed` 合法验签与篡改失败；
+- 双 `From:` 头及全签名 oversigning 防护；
+- 未签名重复 `Subject:` 检测；
+- `l=` 截断后追加钓鱼正文；
+- 过期签名、`rsa-sha1` 降级拒绝；
+- DMARC strict/relaxed、`sp=`、无记录和公共后缀边界。
