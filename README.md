@@ -1,1 +1,138 @@
-数据中心 VXLAN 虚拟网络控制面使用 BGP EVPN（RFC 7432）同步跨 VTEP 的二层 MAC/IP 与三层前缀路由，在双活多归属（All-Active Multi-Homing）与虚拟机热迁移场景下极易出现 MAC 震荡与二层环路：当同一 MAC 先后在两个不同非同源 ESI 的 VTEP 上被学习时，须通过 `MAC Mobility Extended Community` 的单调递增序列号判定最新位置（旧 VTEP 必须撤销本地旧路由）；若某 MAC 带有 `Sticky` 静态标记，则任何非静态远端宣告都绝不可覆盖它！而在同一 Ethernet Segment（非零 `ESI`）的双活多归属 VTEP 之间，本地学习到的 MAC 宣告必须广播给同 ES 伙伴做同步（不递增迁移序号！），同时为 BUM 流量选举 DF（Designated Forwarder）并执行水平分割（Split-Horizon）防止多归属回环。为 SDN 控制面交付可导入的零外部依赖 Go BGP EVPN 路由控制与转发面编译包。规则：1）完整解析与维护 EVPN Route Type 1（Ethernet A-D per-ES / per-EVI，支持 Mass Withdraw 快速收敛）、Type 2（MAC/IP Advertisement，含 `ESI`、`EthTag`、`MAC`、可选 `IP`、VNI 与 `MAC Mobility(sticky, seq)`）、Type 3（Inclusive Multicast Ethernet Tag，BUM 泛洪表）及 Type 5（IP Prefix Route）；2）实现 MAC 迁移仲裁与重复 MAC 抑制（Duplicate MAC Detection）：同 `ESI != 0` 伙伴同步不递增 `seq`；跨不同 `ESI` 迁移按最大 `seq` 胜出，相同 `seq` 时按较低发送者 IP 决胜，但带 `Sticky` 标志的路由永远优先于非 `Sticky`（两台都标 `Sticky` 则告警冲突！）；若在窗口 `M` 秒内发生超过 `N` 次跨 VTEP 迁移，自动冻结该 MAC 并停止向外通告；3）实现基于 `HRW`（Highest Random Weight）与传统 `Mod` 算法的每 VLAN DF 选举，当某 PE 撤销 Type 1 per-ES 路由时触发指向该 ESI 的全部 MAC 路径秒级 Mass Withdraw 并无缝切换至剩余存活多归属 PE；4）编译输出每个 VTEP 的二层 FDB（支持双活 ECMP 下一跳列表）、BUM 泛洪复制表（排除本机与非 DF 冗余路径）及三层对称 IRB 路由表。验收覆盖虚拟机热迁移 `seq` 递增与旧路径撤销、Sticky MAC 防劫持、MAC 震荡冻结抑制、双活 ESI Mass Withdraw 零逐条撤销瞬时切换及 HRW DF 选举。
+# EVPN/VXLAN Control Plane
+
+`evpn` is a zero-external-dependency Go package for a BGP EVPN (RFC 7432 /
+RFC 9136) VXLAN control plane. It parses EVPN routes, maintains a multi-VTEP
+RIB, arbitrates MAC ownership across VTEPs and Ethernet Segments, elects
+Designated Forwarders, and compiles per-VTEP forwarding tables.
+
+Module: `prescreen.local/ps-307f190600` (package name `evpn`)
+
+## Features
+
+- Route types 1, 2, 3, and 5: NLRI encode/decode, plus BGP UPDATE and
+  extended-community parsing.
+- Type 2 `ESI`, `EthTag`, `MAC`, optional IP, VNI, and `MAC Mobility`
+  (`Sticky`, `Seq`) handling.
+- Type 1 per-ES / per-EVI A-D routes and `0xffffffff` mass-withdraw markers.
+- MAC mobility arbitration:
+  - Sticky always wins over non-sticky; two sticky owners raise a conflict
+    event.
+  - Cross-ESI moves use the highest sequence, then the lowest sender IP.
+  - Same non-zero ESI partners stay all-active and never bump the sequence.
+  - Superseded cross-ESI paths are withdrawn from the RIB.
+- Duplicate-MAC detection and sliding-window flapping protection. More than
+  `N` cross-VTEP migrations in `M` seconds freezes the MAC, removes it from
+  all FDBs, and suppresses its advertisements.
+- Per-VLAN DF election with HRW (rendezvous hashing) or traditional modulo.
+  Withdrawing a type-1 per-ES route atomically mass-withdraws all MAC paths
+  for that ESI and fails over to surviving all-active partners.
+- Per-VTEP forwarding compilation:
+  - L2 FDB with all-active ECMP next-hop lists.
+  - BUM replication table excluding the local VTEP, same-ES split-horizon
+    paths, and non-DF redundant paths.
+  - Symmetric IRB table from type-5 routes, including per-next-hop L3 VNI.
+
+## Quick Start
+
+```go
+package main
+
+import (
+	"fmt"
+	"net/netip"
+	"time"
+
+	evpn "prescreen.local/ps-307f190600"
+)
+
+func main() {
+	cp := evpn.NewControlPlane(evpn.Config{
+		MigrationWindow: 10 * time.Second,
+		MaxMigrations:   3,
+		DFAlgorithm:     evpn.DFAlgorithmHRW,
+	})
+
+	a := netip.MustParseAddr("10.0.0.1")
+	b := netip.MustParseAddr("10.0.0.2")
+	esi := evpn.MustParseESI("100")
+	mac := evpn.MustParseMAC("02:00:00:00:00:01")
+
+	// Both VTEPs are attached to the same all-active Ethernet Segment.
+	cp.AddRoute(evpn.NewADRoute(a, esi, 0, 5001))
+	cp.AddRoute(evpn.NewADRoute(b, esi, 0, 5001))
+
+	// The VM is learned on A and synchronized to B without a sequence bump.
+	cp.LearnLocal(evpn.Route{Type: evpn.Type2, Origin: a, EthTag: 100, MAC: mac, ESI: esi, VNI: 5001})
+	cp.LearnLocal(evpn.Route{Type: evpn.Type2, Origin: b, EthTag: 100, MAC: mac, ESI: esi, VNI: 5001})
+
+	state := cp.CompileVTEP(netip.MustParseAddr("10.0.0.3"))
+	fmt.Println(state.FDB)
+
+	// A single type-1 withdrawal triggers the ESI mass withdraw and failover.
+	cp.WithdrawRoute(evpn.NewADRoute(a, esi, 0, 5001))
+}
+```
+
+`NewMACRoute`, `NewIMETRoute`, and `NewIPPrefixRoute` provide shorthand
+constructors. `Advertise` accepts fully specified routes (including an
+explicit `MACMobility`), while `LearnLocal` derives the sequence number for
+local learning.
+
+## Semantics
+
+- A MAC freezes only when the migration count is **strictly greater than**
+  `MaxMigrations` inside `MigrationWindow`.
+- Same-ESI synchronization is identified by a non-zero ESI match. It keeps
+  both VTEPs as active ECMP paths.
+- Sticky conflict is reported through `Warnings()` as a `sticky-conflict`
+  event; the highest sequence / lowest sender IP chooses a deterministic
+  winner.
+- HRW weight is a stable FNV-1a hash over `(ESI, Ethernet Tag, PE IP)`.
+  Modulo uses the IP-sorted candidate list and `vlan % len(candidates)`.
+- All control-plane mutations are serialized; forwarding state is derived
+  atomically, so a mass withdraw cannot expose a partially updated FDB.
+
+## Wire Helpers
+
+```go
+routes, err := evpn.ParseNLRI(nlriBytes)
+encoded, err := evpn.MarshalNLRI(routes[0])
+update, err := evpn.ParseBGPUpdate(bgpMessage)
+msg, err := evpn.MarshalBGPUpdate(nextHop, routes, withdrawals)
+```
+
+`ParseBGPUpdateFrom(message, peer)` also populates the origin of withdrawals,
+which do not carry a next hop in EVPN NLRI.
+
+## File Layout
+
+- `types.go`: MAC/ESI/RD/mobility primitives.
+- `route.go`: unified route model and constructors.
+- `wire.go`: NLRI, extended-community, and BGP UPDATE codecs.
+- `controlplane.go`: RIB, arbitration, mass withdraw, flapping control.
+- `df.go`: HRW / modulo DF election.
+- `forwarding.go`: FDB, BUM, and IRB compilation.
+- `evpn_test.go`: acceptance tests for every scenario above.
+
+Run:
+
+```sh
+go test ./...
+go test -race ./...
+go vet ./...
+```
+
+## 中文说明
+
+本包为零外部依赖的 Go BGP EVPN 控制面与转发面编译库，覆盖：
+
+- Type 1/2/3/5 路由的完整编解码与 BGP UPDATE / MAC Mobility 扩展团体解析；
+- 同一非零 ESI 的双活伙伴同步（不递增 seq）与多台 all-active ECMP；
+- 跨 ESI 迁移按最大 seq、相同 seq 按较低发送者 IP 决胜，旧路径自动撤销；
+- Sticky MAC 防劫持及双 Sticky 冲突告警；
+- 窗口 M 秒内迁移次数超过 N 次后冻结 MAC、从 FDB 删除并停止通告；
+- HRW 与传统 Mod 每 VLAN DF 选举，Type 1 per-ES 撤销时 ESI 级 Mass
+  Withdraw 并瞬时切换到存活伙伴；
+- 每个 VTEP 的 L2 FDB、BUM 复制表（排除本机、同 ES 水平分割及非 DF 冗余
+  路径）、对称 IRB 三层路由表。
+
