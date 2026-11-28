@@ -1,7 +1,101 @@
-宿主机固件安全基线模块在内核加载并解释执行固件提供的 ACPI 表与 DSDT/SSDT AML（ACPI Machine Language）字节码前，需要对 RSDP→XSDT 表链及 AML 原始字节码执行静态安全审计，防止恶意固件（如 Rootkit 注入 SSDT）利用篡改校验和、非法 `OperationRegion` 映射宿主机物理安全内存（SystemMemory/SystemIO 越权读写）、畸形 `PkgLength` 变长编码越界或深度嵌套引发内核 ACPICA 解释器漏洞与权限提升。请在当前仓库中实现一个可嵌入的 C++17 静态库（仅提供头文件与库接口，零第三方依赖，`-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警编译）：
+# ACPI/AML Firmware Security Auditor
 
-1. **RSDP v2 与 XSDT 及标准 ACPI 36 字节通用表头全链校验**：解析 RSDP（魔数 `"RSD PTR "`、前 20 字节与完整 36 字节双重 8 位校验和归零、`Revision >= 2`、`XsdtAddress`），从物理内存回调读取 XSDT（签名 `"XSDT"`、36 字节头 + 64 位表指针数组、全表 8 位校验和归零，拒绝表长 < 36 或剩余字节非 8 的倍数）；遍历 XSDT 指向的全部子表（`FACP`/`DSDT`/`SSDT`/`MCFG`/`TPM2`），校验每张表校验和、表长不越界且无重复冲突的 `DSDT`。
-2. **AML（ACPI 6.4 规范）`PkgLength` 变长编码与命名空间结构树严格解析**：在 `DSDT`/`SSDT` 36 字节头后的 AML 字节流中，按规范实现 1–4 字节 `PkgLength` 解码器（依据首字节高两位 `byte_count = lead >> 6`：0 时长度占低 6 位；1–3 时首字节低 4 位为最低 4 位且位 4–5 必须为 0，后续 1–3 字节依次左移 4/12/20 位拼接，拒绝非零保留位、截断与 `PkgLength` 超出父容器或总表长度）；解析核心定义容器操作码（`ScopeOp 0x10`、`DeviceOp 0x5B 0x82`、`MethodOp 0x14`、`NameOp 0x08`、`OpRegionOp 0x5B 0x80`、`FieldOp 0x5B 0x81`）与名称路径（`NameSeg` 4 字节、`DualNamePath`、`MultiNamePath`、`RootChar \`、`ParentPrefix ^`），限制最大容器嵌套深度防止递归栈溢出。
-3. **`OperationRegion` 越权物理内存/端口访问安全审计**：提取全部 `OpRegionOp` 定义的 `(region_path, region_space, region_offset, region_len)`（完整解析常量整数操作码 `ZeroOp`/`OneOp`/`BytePrefix`/`WordPrefix`/`DWordPrefix`/`QWordPrefix`）；对照宿主机受保护物理内存区间（如内核代码/SMRAM/Hypervisor 区）与禁止访问 I/O 端口区间，精准阻断：(a) 任意 `SystemMemory (0x00)` 区域与保护内存重叠或发生 64 位回绕；(b) 任意 `SystemIO (0x01)` 区域触及受限端口；(c) 存在未白名单授权的 `LoadTable`/`Load` 动态代码注入操作码（`0x5B 0x1F`/`0x5B 0x20`）。
+`acpi_audit` is a dependency-free C++17 static library for validating the
+firmware ACPI table chain before AML is handed to an ACPI interpreter. It
+performs structural parsing and security auditing; it never executes AML.
 
-交付头文件、源码、构建配置与单元测试，覆盖合法 RSDP+XSDT+DSDT 解析与 `PkgLength` 1–4 字节边界、校验和篡改、`PkgLength` 超出父容器越界、保留位非零、`OperationRegion(SystemMemory)` 侵入保护物理区及隐藏 `LoadOp` 注入拦截等攻防场景。
+## Coverage
+
+- RSDP v2 magic, 20-byte checksum, 36-byte checksum, revision, length, and
+  XSDT address validation.
+- XSDT signature, 36-byte header, 8-byte entry alignment, full-table
+  checksum, and bounded traversal of all referenced tables.
+- Standard ACPI table header, checksum, length, and duplicate-DSDT checks.
+- Strict AML `PkgLength` decoding for 1-4 byte encodings, including reserved
+  lead-byte bits, truncation, and parent/table boundary enforcement.
+- Namespace-aware parsing of `Scope`, `Device`, `Method`, `Name`, `Field`,
+  and `OperationRegion`, with bounded recursion depth.
+- `NameSeg`, `DualNamePath`, `MultiNamePath`, root (`\`), and parent (`^`)
+  prefix handling.
+- Constant `OperationRegion` operands using `Zero`, `One`, `Byte`, `Word`,
+  `DWord`, and `QWord` encodings.
+- SystemMemory 64-bit wrap/overlap detection against host-protected ranges.
+- SystemIO overlap detection against denied port ranges and 16-bit range
+  validation.
+- Conservative detection of `LoadTable` (`5B 1F`) and `Load` (`5B 20`) with
+  exact-offset, table-signature, or target-path authorization.
+
+## Build
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+```
+
+The library target is `acpi_audit` (alias `acpi_audit::acpi_audit`). Public
+headers live under `include/`.
+
+All library and test code is built with:
+
+```text
+-std=c++17 -Wall -Wextra -Wconversion -Werror
+```
+
+## API
+
+```cpp
+#include <acpi_audit.hpp>
+
+acpi_audit::AuditPolicy policy = acpi_audit::AuditPolicy::host_baseline();
+policy.protected_physical_ranges.push_back(
+    acpi_audit::AddressRange{"hypervisor", 0x0000000100000000ULL, 0x200000ULL});
+policy.denied_io_port_ranges.push_back(
+    acpi_audit::AddressRange{"platform-secret-ports", 0x1000U, 0x10U});
+
+acpi_audit::MemoryReader reader =
+    [](std::uint64_t address, void* buffer, std::size_t length) {
+      // Copy exactly `length` bytes from physical address `address`.
+      // Return false if the range is not mapped or is not readable.
+      return read_physical_memory(address, buffer, length);
+    };
+
+const acpi_audit::AuditReport report =
+    acpi_audit::audit_firmware(rsdp_bytes, rsdp_size, reader, policy);
+
+if (!report.safe()) {
+  for (const auto& finding : report.findings) {
+    log(acpi_audit::to_string(finding.code), finding.message);
+  }
+}
+```
+
+The convenience audit functions default to `AuditPolicy::host_baseline()`,
+which adds a conservative low-memory range and common legacy port ranges.
+Callers should still append kernel text, SMRAM/TSEG, hypervisor, and
+platform-specific ranges. `AuditPolicy{}` starts with no protected ranges or
+denied ports. Ranges are half-open: `[base, base + length)`.
+
+`AuditReport::safe()` returns true only when no `Severity::Error` finding is
+present. Warnings can be used when nonconstant region operands are explicitly
+allowed with `AuditPolicy::reject_nonconstant_region_operands = false`, but
+such regions cannot be proven safe by this static audit.
+
+Dynamic loads are denied by default. They can be authorized by exact
+`(table signature, table address, AML offset)`, by a `LoadTable` signature,
+or by a `Load` target path.
+
+## Tests
+
+The test executable builds synthetic firmware images and covers:
+
+- valid RSDP v2 + XSDT + DSDT/SSDT/FACP/MCFG/TPM2 traversal;
+- all `PkgLength` encoding widths and boundary values;
+- RSDP, XSDT, and child-table checksum tampering;
+- misaligned XSDT payloads and oversized table lengths;
+- PkgLength truncation, reserved bits, and parent-boundary escapes;
+- excessive namespace nesting;
+- all constant integer operand encodings used by `OperationRegion`;
+- SystemMemory overlap/wrap, restricted SystemIO, and port overflow;
+- Load and LoadTable hidden inside a nested `Method`, including whitelisted
+  and unauthorized forms.

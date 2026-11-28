@@ -1,0 +1,19 @@
+Start testing: Nov 29 06:14 CST
+----------------------------------------------------------
+1/1 Testing: acpi_audit_tests
+1/1 Test: acpi_audit_tests
+Command: "/Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28eVLHLsr1g/workspace/build3/acpi_audit_tests"
+Directory: /Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28eVLHLsr1g/workspace/build3
+"acpi_audit_tests" start time: Nov 29 06:14 CST
+Output:
+----------------------------------------------------------
+all acpi_audit tests passed
+<end of output>
+Test time =   0.45 sec
+----------------------------------------------------------
+Test Passed.
+"acpi_audit_tests" end time: Nov 29 06:14 CST
+"acpi_audit_tests" time elapsed: 00:00:00
+----------------------------------------------------------
+
+End testing: Nov 29 06:14 CST
