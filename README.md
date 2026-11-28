@@ -1,0 +1,7 @@
+全盘加密宿主机安全审计组件在解锁不可信 LUKS2（Linux Unified Key Setup v2）磁盘镜像前，需要对主/备双 4KB 二进制头及其紧随的 JSON 元数据区进行离线完整性与物理区间防重叠核验，阻断攻击者利用双头序列号不一致回滚旧密钥槽、篡改头部 SHA-256 校验和、构造互相重叠的 Keyslot/Segment 物理偏移覆盖数据区或植入低迭代次数的弱 PBKDF 参数降级攻击。请在当前仓库中实现一个可嵌入的 C++17 静态库（仅提供头文件与库接口，零第三方依赖，自行实现 SHA-256 与轻量严格 JSON 解析器，`-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警编译）：
+
+1. **主/备 4KB 大端 LUKS2 二进制头与 SHA-256 校验和核验**：解析偏移 0 的主头（魔数 `"LUKS\xba\xbe"`、`version == 2`、`hdr_size` 为 16KB–4MB 的 2 的幂次、`seqid`、`hdr_offset == 0`、`csum_alg == "sha256"`、`salt`、`uuid`、`csum`）及偏移 `hdr_size` 的备份头（魔数 `"SKUL\xba\xbe"`、`hdr_offset == hdr_size`）；对每个副本将 64 字节 `csum` 区域清零后对完整 `[hdr_offset, hdr_offset + hdr_size)`（含 4KB 二进制头与整个 JSON 元数据区）重算 SHA-256 并比对；校验双副本 `uuid` 一致且均有效时 `seqid` 匹配（若两副本 `seqid` 相同却内容不同或均校验失败直接拒绝；仅一方损坏时精确报告降级告警）。
+2. **严格 JSON 元数据解析与 Keyslot / Segment / Digest 引用一致性**：解析 4KB 之后的 JSON 文本（拒绝重复键混淆、尾随非零字节或非法控制字符），提取 `config`、`keyslots`、`segments`、`digests`、`tokens`；校验所有 `keyslots` 的 KDF 安全基线（拒绝 PBKDF2 迭代低于安全下限、Argon2id `time`/`memory`/`parallelism` 低于最低基线或超高内存炸弹参数）、加密算法白名单（如 `aes-xts-plain64`，拒绝弱算法或非法 `key_size`）；验证每个活跃 Keyslot 均被至少一个有效 Digest 引用且 Digest 引用的 Segment 存在。
+3. **物理区间防重叠与 64 位回绕审计**：提取主/备头区 `[0, 2 * hdr_size)`、所有 Keyslot 的 `area` 物理区间 `[offset, offset + size)` 以及所有 Segment 的 `[offset, offset + size)`，严格按 4096 字节对齐校验并执行全区间排序扫描，精准阻断：(a) 任意 Keyslot 区域侵入头区或与另一 Keyslot 区域重叠；(b) 任意数据 Segment 与头区或任意 Keyslot 区域重叠（防止写入密文数据破坏密钥槽）；(c) 任意区间发生 64 位溢出或超出镜像总大小。
+
+交付头文件、源码、构建配置与单元测试，覆盖合法双头 LUKS2 镜像验证、单字节修改 JSON 触发 SHA-256 失配、主/备头同 `seqid` 内容冲突、Keyslot 与 Segment 物理区重叠、弱 PBKDF2 迭代降级及重复 JSON 键混淆等攻防场景。
