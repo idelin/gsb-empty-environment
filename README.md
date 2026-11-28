@@ -1,7 +1,103 @@
-邮件安全网关与终端零信任准入服务在扫描外部投递的 Windows 快捷方式（`.lnk`，MS-SHLLINK 原始二进制格式）前，需要离线解析全部二进制节区与 ExtraData 扩展块，精准拦截 APT 钓鱼与 NTLM 凭证窃取攻击（如通过 `IconLocation`/`RelativePath`/`CommonNetworkRelativeLink` 或 `EnvironmentVariableDataBlock` 指向远程 `\attacker\share` SMB/WebDAV 触发自动 NTLM 哈希外泄、利用超长空格填充伪造 `COMMAND_LINE_ARGUMENTS` 隐藏恶意载荷、或构造畸形 `IDList`/ExtraData 长度溢出与尾部附加 Polyglot 载荷）。请在当前仓库中实现一个可嵌入的 C++17 静态库（仅提供头文件与库接口，零第三方依赖，`-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警编译）：
+# lnk_audit
 
-1. **76 字节 `ShellLinkHeader` 与 `LinkTargetIDList` 严格解析**：校验 `HeaderSize == 0x4C`、`LinkCLSID == {00021401-0000-0000-C000-000000000046}`、`LinkFlags`、`FileAttributes`、`ShowCommand`；当 `HasLinkTargetIDList (0x01)` 置位时，解析 `IDListSize` 及内部全部 `ItemID`（2 字节长度，必须 >= 2，直至 `0x0000` 终结符），严格校验所有 `ItemID` 精确耗尽 `IDListSize` 无越界与截断。
-2. **`LinkInfo` 与 `StringData`（UTF-16LE/ANSI）防越界与高危字段提取**：当 `HasLinkInfo (0x02)` 置位时，解析 `LinkInfoSize`/`LinkInfoHeaderSize`、`VolumeID`、`LocalBasePath`、`CommonNetworkRelativeLink`（提取远程共享 `NetName`）及 `CommonPathSuffix`，校验全部内部偏移不越出 `LinkInfoSize` 且字符串精确 `\0` 终止；按 `LinkFlags` 固定顺序解析存在的 `StringData`（`NAME_STRING`、`RELATIVE_PATH`、`WORKING_DIR`、`ARGUMENTS`、`ICON_LOCATION`，依据 `IsUnicode (0x80)` 精确按 UTF-16LE 字符数×2 或 ANSI 字节数读取），拒绝截断与溢出。
-3. **`ExtraData` 扩展块链与 APT 凭证窃取/参数混淆安全审计**：顺序解析所有 ExtraData 块（`BlockSize >= 4`、`BlockSignature`，直至 `BlockSize < 4` 终结符，检测终结符后是否存在未声明尾部 Polyglot 载荷），重点解析 `EnvironmentVariableDataBlock (0xA0000001)`、`IconEnvironmentDataBlock (0xA0000007)`、`TrackerDataBlock (0xA0000003)` 与 `PropertyStoreDataBlock (0xA0000009)`；执行综合安全策略判定并报告精确定位：(a) 任意路径/图标/网络共享/环境变量目标指向远程 UNC（`\...`）、HTTP/WebDAV URL 或包含可疑 `%COMSPEC%`/`powershell`/`mshta`/`rundll32` 解释器调用；(b) 参数中包含大量连续空白/换行填充（如 >= 64 个空白字符，经典的 UI 截断隐藏攻击）；(c) `ExtraData` 声明目标与 `StringData`/`LinkInfo` 互相矛盾的双面欺骗。
+`lnk_audit` 是一个零第三方依赖的 C++17 静态库，用于离线解析 MS-SHLLINK
+二进制 `.lnk` 文件，并对 NTLM 凭证窃取、远程图标/共享、解释器调用、参数
+UI 截断隐藏、双面欺骗和尾部 Polyglot 走私进行安全审计。
 
-交付头文件、源码、构建配置与单元测试，覆盖合法本地 `.lnk` 解析、远程 UNC `\evil\share\a.ico` NTLM 窃取拦截、超长空格填充隐藏恶意参数、`IDList` 长度溢出、`LinkInfo` 内部偏移越界、`EnvironmentVariableDataBlock` 双面欺骗以及终结符后尾部 Polyglot 走私检测等场景。
+## 构建
+
+```sh
+cmake -S . -B build -DBUILD_TESTING=ON
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+```
+
+库目标为 `lnk_audit`，CMake 使用别名 `lnk_audit::lnk_audit`。公开头文件位于
+`include/lnk_audit/lnk_audit.h`。库和测试均以
+`-Wall -Wextra -Wconversion -Werror` 编译。
+
+## 快速使用
+
+```cpp
+#include "lnk_audit/lnk_audit.h"
+
+#include <fstream>
+#include <iterator>
+#include <vector>
+
+std::ifstream input("sample.lnk", std::ios::binary);
+std::vector<std::uint8_t> bytes(
+    std::istreambuf_iterator<char>(input),
+    std::istreambuf_iterator<char>());
+
+lnk_audit::AnalysisResult result = lnk_audit::Analyze(bytes);
+if (result.should_block()) {
+    if (!result.parse.ok) {
+        // 结构畸形：result.parse.error 包含错误码、字段和精确偏移。
+    }
+    // result.audit.findings 包含拦截原因、严重级别和精确偏移。
+}
+```
+
+需要分别执行解析和策略判断时，可使用：
+
+```cpp
+lnk_audit::ParseResult parsed = lnk_audit::Parse(bytes);
+if (parsed.ok && parsed.link) {
+    lnk_audit::AuditReport report = lnk_audit::Audit(*parsed.link);
+    bool block = report.requires_blocking();
+}
+```
+
+## 解析覆盖
+
+- 严格校验 76 字节 `ShellLinkHeader`：`HeaderSize`、`LinkCLSID`、
+  `LinkFlags`、`FileAttributes`、`ShowCommand`、保留字段。
+- 完整解析 `LinkTargetIDList` 的 `IDListSize`、全部 `ItemID`、两字节终结符，
+  并验证 ItemID 精确耗尽 IDList。
+- 解析 `LinkInfo`、`VolumeID`、ANSI/Unicode 本地路径、`CommonNetworkRelativeLink`
+  的 `NetName`/`DeviceName` 和 `CommonPathSuffix`，所有偏移均限制在
+  `LinkInfoSize` 内，所有容器字符串均要求 NUL 终止。
+- 按标志位固定顺序解析 `NAME_STRING`、`RELATIVE_PATH`、`WORKING_DIR`、
+  `COMMAND_LINE_ARGUMENTS`、`ICON_LOCATION`。`IsUnicode` 置位时按
+  UTF-16LE 字符数读取，否则按 ANSI 字节数读取，不使用隐式 NUL 终止。
+- 顺序解析所有 ExtraData 块，识别 `EnvironmentVariableDataBlock`、
+  `IconEnvironmentDataBlock`、`TrackerDataBlock`、`PropertyStoreDataBlock`
+  和未知块，检测缺失终结符以及终结符后的未声明尾部。
+
+`DecodedString::raw` 保留容器中的原始字节；`DecodedString::utf8` 对 Unicode
+执行严格 UTF-16LE 转码，对 ANSI 因无代码页上下文而使用 Latin-1 兼容转码。
+
+## 安全策略
+
+`Audit()` 和 `Analyze()` 默认执行以下策略，发现项均带 `FieldKind`、
+文件内绝对偏移和长度：
+
+- `RemoteUncTarget`：路径、图标、工作目录、网络共享、设备名或环境块目标
+  指向 `\\server\share`、`//server/share` 等远程 UNC。
+- `RemoteUrlTarget`：目标使用 HTTP/HTTPS/WebDAV/DAV/FTP URL。
+- `InterpreterInvocation`：目标或参数包含 `%COMSPEC%`、`powershell`、
+  `pwsh`、`mshta`、`rundll32`、`cmd.exe`、`wscript`、`cscript`。
+- `WhitespacePadding`：`COMMAND_LINE_ARGUMENTS` 中出现至少 64 个连续空白
+  或换行字符，可通过阈值 `AuditOptions::whitespace_run_threshold` 调整。
+- `ExtraTargetEncodingMismatch`：同一环境块的 ANSI 与 Unicode 目标不一致。
+- `DoubleSidedDeception`：环境块目标与另一编码、StringData 或 LinkInfo
+  声明互相矛盾。
+- `TrailingPolyglot`：ExtraData 终结符之后仍存在未声明字节。
+- `NonCanonicalExtraDataTerminator`：终结符 `BlockSize` 非零但小于 4。
+
+`AuditReport::requires_blocking()` 在存在 `High` 或 `Critical` 发现时返回
+`true`。`AnalysisResult::should_block()` 还会把任何结构解析失败视为需要拦截。
+
+## 测试场景
+
+单元测试直接构造原始二进制，覆盖：
+
+- 合法本地 `.lnk`，包含 IDList、VolumeID、LinkInfo 和全部 Unicode StringData。
+- `ICON_LOCATION` 指向 `\\evil\share\a.ico` 的 NTLM 窃取拦截。
+- `COMMAND_LINE_ARGUMENTS` 中超长空格填充的偏移级检测。
+- `IDListSize` 长度溢出。
+- `LinkInfo` 内部偏移越界。
+- `EnvironmentVariableDataBlock` 的 ANSI/Unicode 双面欺骗。
+- ExtraData 终结符后的尾部 Polyglot 载荷。
+- `CommonNetworkRelativeLink` 远程共享 `NetName` 提取与拦截。
