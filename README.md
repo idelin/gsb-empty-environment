@@ -1,7 +1,129 @@
-音频处理云服务与媒体安全网关在解码不可信 FLAC（RFC 9639）音频流前，需要离线审计原始字节流中的元数据块序列、`STREAMINFO`/`SEEKTABLE`/`PICTURE` 参数边界以及音频帧（Frame）同步头 CRC-8 与帧尾 CRC-16，防御攻击者利用超大采样率/块大小乘法溢出、无序/重叠 `SEEKTABLE` 触发查找异常、重复 `STREAMINFO` 混淆、越界 `PICTURE` 块或畸形帧头 UTF-8 序号与损坏 CRC 引发的解码器内存越界与尾部 Polyglot 藏毒。请在当前仓库中实现一个可嵌入的 C++17 静态库（仅提供头文件与库接口，零第三方依赖，自行实现 FLAC CRC-8 多项式 `0x07` 与 CRC-16 多项式 `0x8005`，`-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警编译）：
+# FLAC Stream Auditor
 
-1. **`fLaC` 魔数与元数据块链（Metadata Blocks）严格顺序与边界核验**：校验偏移 0 魔数 `"fLaC"`（拒绝前置未授权 ID3v2 走私），顺序解析每个 4 字节大端元数据块头（Bit 7 `is_last`、Bits 6..0 `block_type` 仅允许 `0..6` 拒绝保留值 `7..126` 与非法 `127`、24 位大端 `length`），直至遇到 `is_last == 1`；强制校验：(a) 首块必须为 `STREAMINFO (0)` 且精确为 34 字节，且后续严禁再次出现 `STREAMINFO` 或 `SEEKTABLE (3)` 重复块；(b) `STREAMINFO` 中 `min_block_size >= 16`、`min_block_size <= max_block_size <= 65535`、`min_frame_size <= max_frame_size`（当 `max_frame_size > 0`）、`sample_rate` 在合法范围 `[1, 655350]`、`channels ∈ [1, 8]`、`bits_per_sample ∈ [4, 32]`。
-2. **`SEEKTABLE (3)` 单调性与 `PICTURE (6)`/`VORBIS_COMMENT (4)` 内部越界审计**：对 `SEEKTABLE` 校验长度必须为 18 字节整数倍，逐条解析 18 字节 `(sample_number, stream_offset, frame_samples)`，强制要求所有非占位符（`!= 0xFFFFFFFFFFFFFFFF`）条目的 `sample_number` 严格递增且 `stream_offset` 单调递增不超出帧数据区范围；对 `VORBIS_COMMENT` 解析小端 `vendor_length` 与 `user_comment_list_length` 及各条长度前缀，严格防 32 位溢出并校验精确耗尽块长；对 `PICTURE` 解析大端 MIME/描述/像素数据各段长度并校验总和精确等于块长且宽高像素乘积不超安全上限。
-3. **音频帧（Frame）头 UTF-8 变长序号、CRC-8 与帧尾 CRC-16 完整校验**：在最后一个元数据块之后解析音频帧头（14 位同步码 `0b11111111111110`、保留位 `0`、阻塞策略、块大小/采样率编码、声道/位深编码及 FLAC 专有 1–7 字节 UTF-8 扩展整数帧号/采样号），校验禁止使用保留编码（如块大小 `0000`、采样率 `1111`、位深 `011`/`111`），重算帧头 CRC-8 并核验；在已知帧边界（或解析完完整固定/简单帧至下一同步头/EOF）时，重算整帧 CRC-16 并与帧尾 2 字节比对，拦截截断帧、CRC 篡改及末尾未索引垃圾走私。
+`flac_audit` is a dependency-free C++17 static library for offline validation
+of untrusted native FLAC (RFC 9639) byte streams. It is intended for media
+security gateways that must reject malformed metadata, unsafe seek tables,
+invalid frame headers, corrupted CRCs, truncated frames, and unindexed trailing
+data before handing audio to a decoder.
 
-交付头文件、源码、构建配置与单元测试，覆盖合法 FLAC 构造与元数据+帧 CRC-8/CRC-16 全量校验、重复 `STREAMINFO` 与保留 `block_type=127` 拦截、`SEEKTABLE` 乱序与偏移越界、`VORBIS_COMMENT`/`PICTURE` 内部长度溢出、非法帧头编码与 CRC-8/CRC-16 篡改等场景。
+The implementation is self-contained: no FLAC library, codec, parser
+generator, or third-party runtime dependency is used.
+
+## Build
+
+```sh
+cmake -S . -B build -DBUILD_TESTING=ON
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
+
+The static target is `flac_audit` with the alias
+`flac_audit::flac_audit`. Warnings are enabled for Clang and GCC:
+
+```text
+-std=c++17 -Wall -Wextra -Wconversion -Werror
+```
+
+## API
+
+```cpp
+#include "flac_audit/flac_audit.h"
+
+std::vector<std::uint8_t> bytes = /* untrusted input */;
+
+flac_audit::AuditReport report = flac_audit::audit_flac(bytes);
+if (!report.ok()) {
+    std::fprintf(stderr, "%s at byte %zu: %s\n",
+                 flac_audit::status_message(report.status),
+                 report.error_offset,
+                 report.error_message.c_str());
+}
+```
+
+`audit_flac` returns a structured report containing:
+
+- `status`, `error_offset`, and `error_message`
+- the parsed `StreamInfo`
+- every metadata block span (`header_offset`, `payload_offset`, `type`,
+  `is_last`, `length`)
+- every `SEEKTABLE` point
+- every frame span and decoded frame parameter
+- metadata end and audio data offsets
+
+The convenience overload `validate_flac(...)` returns only a boolean. The
+`crc8(...)` and `crc16(...)` functions expose the FLAC CRC primitives
+(polynomials `0x07` and `0x8005`, initial value zero, no final XOR).
+
+`AuditOptions` controls resource limits and strictness. Defaults enforce frame
+CRC and sequence checks, require frame parameters to match `STREAMINFO`, and
+limit a picture to 100,000,000 pixels. The limits are adjustable before
+auditing.
+
+## Validation Coverage
+
+### Container and metadata
+
+- The first four bytes must be exactly `fLaC`; any leading `ID3` marker is
+  rejected.
+- Metadata headers are read as a strict big-endian chain until `is_last`.
+- Only block types `0..6` are accepted. Type `127` and reserved types `7..126`
+  are rejected.
+- The first block must be `STREAMINFO` with an exact 34-byte payload.
+- A second `STREAMINFO` or `SEEKTABLE` is rejected.
+- `STREAMINFO` block-size, frame-size, sample-rate, channel-count, and bit-depth
+  ranges are checked, including the required `[1, 655350]` sample-rate bound.
+- Every block length is checked against the remaining input before access.
+
+### Block internals
+
+- `SEEKTABLE` must be a multiple of 18 bytes. Each entry is decoded as
+  `(u64 sample_number, u64 stream_offset, u16 frame_samples)`.
+- Non-placeholder seek points require strictly increasing sample numbers and
+  stream offsets. Offsets and sample numbers must remain inside the declared
+  audio area.
+- `VORBIS_COMMENT` uses checked little-endian lengths for the vendor, comment
+  count, and every comment. The block must be consumed exactly.
+- `PICTURE` uses checked big-endian lengths for MIME, description, and image
+  data. The sum must equal the block length, and width times height is limited.
+- `APPLICATION` requires its four-byte identifier.
+- `CUESHEET` track/index records and exact block consumption are validated.
+
+### Frames
+
+- The 14-bit sync pattern, reserved bit, blocking strategy, block-size code,
+  sample-rate code, channel assignment, bit-depth code, and UTF-8-style
+  frame/sample number are decoded.
+- Reserved block-size, sample-rate, channel-assignment, and bit-depth encodings
+  are rejected.
+- The UTF-8-style integer decoder rejects invalid continuations, overlong
+  forms, values wider than 36 bits, and illegal lead bytes.
+- Frame-header CRC-8 is recomputed over the header up to the CRC byte.
+- Subframes are traversed structurally: constant, verbatim, fixed predictor,
+  and LPC, including Rice-coded and escaped residual partitions. This derives
+  the exact frame boundary rather than trusting a byte scan for `0xFFF8`.
+- Frame-footer CRC-16 is recomputed over the complete frame excluding the
+  two-byte footer.
+- Frames must remain contiguous in frame-number or sample-number order, match
+  `STREAMINFO`, and consume exactly the declared total sample count.
+- Truncated frames, bad padding, malformed residuals, and trailing bytes that
+  cannot form a complete next frame cause validation failure.
+
+## Test Suite
+
+The unit tests construct valid native FLAC streams and cover:
+
+- fixed-block and variable-block streams
+- metadata plus constant, verbatim, fixed-predictor, and LPC/Rice subframes
+- metadata and frame CRC-8/CRC-16 validation
+- duplicate `STREAMINFO` and `SEEKTABLE`
+- reserved/invalid metadata block types
+- unsorted and out-of-range `SEEKTABLE` entries
+- `VORBIS_COMMENT` and `PICTURE` internal length overflow
+- `PICTURE` pixel-count limits
+- reserved and invalid frame-header encodings
+- malformed UTF-8 frame numbers
+- CRC-8/CRC-16 tampering, truncation, and trailing polyglot bytes
+- smaller legal final frames
+
+Run the tests through CTest as shown above. The tests are also suitable for
+ASan/UBSan builds.
