@@ -1,0 +1,8 @@
+移动应用分发安全网关在入库审核 Android APK 安装包时，需要对原始字节流执行 Android APK Signature Scheme v2/v3 结构完整性与防篡改审计，精准拦截 Janus（在 APK 头部拼接 DEX 载荷）、ZIP Central Directory / EOCD 偏移欺骗、APK Signing Block 重复 ID 走私以及 v3 签名回滚剥离等高危攻击。请在当前仓库中实现一个可嵌入的 C++17 静态库（仅提供头文件与库接口，零外部依赖，自行实现 SHA-256，`-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警编译）：
+
+1. **ZIP EOCD 与 Central Directory 严格定位及防 Janus 头部拼接检查**：从文件末尾逆向定位合法的 End of Central Directory（EOCD，签名 `0x06054B50`），校验注释长度严格到达文件末尾（拒绝 EOCD 尾部附加走私字节、多 EOCD 签名歧义或 ZIP64 伪造），提取 `central_dir_offset` 与 `central_dir_size` 并验证 `central_dir_offset + central_dir_size == eocd_offset`；验证文件偏移 `0` 处必须直接为首个 Local File Header（`0x04034B50`），拒绝文件头前置任意非 ZIP 字节（如 `dex
+035\0` 的 Janus 攻击），并检查 Central Directory 中所有条目与 Local File Header 一一对应且无隐藏未索引间隙。
+2. **APK Signing Block 精确解析与 ID 走私检测**：紧邻 `central_dir_offset` 之前定位 16 字节魔数 `"APK Sig Block 42"` 与前后两个 64 位 `size_of_block` 字段，严格校验前后两处尺寸完全一致、计算出的块起始偏移不回绕且不侵入前面的 ZIP 条目区；顺序解析块内所有 `(uint64 len, uint32 id, bytes value)` 键值对，拒绝长度溢出、未消费尾部字节、重复出现的 v2（`0x7109871a`）或 v3（`0xf05368c0`）签名块 ID，以及块内夹带非法高危填充/未声明超长块。
+3. **1MB 分块 Merkle 摘要重算与 v2/v3 签名属性核验**：严格按 Android APK Signature Scheme v2/v3 规范实现三段内容摘要计算：将 Section 1（`[0, signing_block_offset)`）、Section 3（Central Directory）与 Section 4（将 `central_dir_offset` 临时改写为 `signing_block_offset` 后的 EOCD）分别按 1MB（`1048576` 字节）切片，每片计算 `SHA-256(0xa5 || uint32_le(chunk_len) || chunk_bytes)`，再计算顶层摘要 `SHA-256(0x5a || uint32_le(total_chunks) || concat(chunk_digests))`；解析 v2/v3 Signer 长度前缀结构中的 `signed_data` 摘要列表与 `additional_attributes`，核对计算摘要与声明摘要是否一致，并检测存在 v2 签名时的 `0x3ba06f8c`（v3 剥离防护属性）是否被恶意移除。
+
+交付头文件、源码、构建配置与单元测试，覆盖合法 v2/v3 APK 摘要验证、Janus 头部拼接 DEX 检测、EOCD 尾部夹带字节、Signing Block 前后尺寸不一致、重复 v2 ID 走私、v3 剥离属性缺失及单字节修改 ZIP 内容触发的 1MB 块摘要失配等场景。
