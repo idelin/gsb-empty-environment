@@ -1,0 +1,7 @@
+只读根文件系统安全验证网关在部署 Linux `dm-verity` 分区镜像前，需要对原始二进制 Superblock、完整数据块区与多级加盐 Merkle 哈希树执行离线端到端完整性重算与参数安全审计，防止攻击者利用版本降级（Version 0 无加盐前后缀）、块大小越界、数据块数乘法溢出、篡改任意数据块或中间哈希树节点以及畸形 RS FEC（Forward Error Correction）偏移绕过完整性保护。请在当前仓库中实现一个可嵌入的 C++17 静态库（仅提供头文件与库接口，零第三方依赖，自行实现 SHA-256 与 SHA-512，`-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警编译）：
+
+1. **512 字节 `dm-verity` Superblock 严格解析与安全基线校验**：解析小端 8 字节签名 `"verity\0\0"`、`version`（强制要求 `version == 1`，拒绝已废弃易受长度扩展/混淆的 `version == 0`）、`hash_type == 1`、`uuid`、`algorithm`（仅允许 `"sha256"` 或 `"sha512"`，拒绝 `"md5"`/`"sha1"` 弱算法降级）、`data_block_size` 与 `hash_block_size`（均须为 512–65536 的 2 的幂次）、`data_blocks`（非零且 `data_blocks * data_block_size` 无 64 位溢出且严格匹配传入数据镜像大小）、`salt_size`（1–256 字节，生产策略拒绝 0 字节无盐配置）及 `salt` 字节。
+2. **多级 Merkle 哈希树精确层级几何计算与全树重算验证**：按 Linux 内核 `drivers/md/dm-verity-target.c` 精确公式计算每层哈希数（`hashes_per_block = hash_block_size / digest_size`，必须 `>= 2`）与各级块数（自底向上 Level 0 至顶层 Root Level），校验哈希树总块数乘以 `hash_block_size` 严格等于（或不超出）传入哈希镜像大小；严格按 `version == 1` 规范对每个块计算 `Hash(salt || block_bytes)`（每块内按 `hashes_per_block` 填充摘要，块尾不足部分以 `0x00` 填充至 `hash_block_size`，并校验实际镜像中块尾填充区必须全 0，拒绝在填充隙藏毒）；逐层向上比对哈希树镜像中的每一块，并最终计算 Root Digest 与外部钉扎的签名 Root Hash 逐字节比对。
+3. **随机单块验证路径与 FEC 参数越界审计**：除全树验证外，提供针对任意 `block_index` 的对数级 Merkle 路径独立验证接口（精确定位首个被篡改的层级、块号与字节偏移）；支持校验可选 FEC 元数据（`fec_blocks`、`fec_roots` 范围 2–24、`fec_start` 不与数据区/哈希树重叠且无 64 位溢出）。
+
+交付头文件、源码、构建配置与单元测试，覆盖单层与多层（3 级）SHA-256/SHA-512 合法 `dm-verity` 镜像构造与全树/单块验证、`version=0` 与 `sha1` 降级拦截、篡改单个数据字节与中间树节点精确定位、哈希块尾非零填充藏毒检测以及 `data_blocks * data_block_size` 溢出等攻防场景。
