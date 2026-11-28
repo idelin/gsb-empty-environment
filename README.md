@@ -1,1 +1,116 @@
-高可用消息队列在复制日志之上实现消费者调度与死信流转时，单活消费者（Single Active Consumer, SAC）、消息投递次数上限（`delivery-limit`）、消费者优先级（`x-priority`）、预取流控（`prefetch`）以及 `at-least-once` 死信重发布之间存在紧密耦合的边界：开启 `SAC` 时，无论注册了多少消费者，同一时刻只有按 `(priority DESC, register_seq ASC)` 选出的唯一活跃消费者接收消息；当该消费者取消或断链，其所有尚未 `Ack` 的在途消息必须立即重入队首并递增各自 `delivery_count`，再无缝切换给下一顺位消费者！而当某条消息因 `Nack(requeue=true)` 或消费者断链导致 `delivery_count > delivery_limit` 时，绝不可再重新入队或继续投递，必须立即标为死信并按 `x-dead-letter-exchange` / `x-dead-letter-routing-key` 附带规范 `x-death` 历史头（累加同队列同原因的 `count` 并更新 `time`！）原子路由至目标死信队列，若死信路由构成循环（消息已走过相同队列且因 `rejected`/`delivery_limit` 再次触发）则立即丢弃破环！为消息队列服务端交付可导入的零外部依赖 Go Quorum 队列消费调度与死信状态机包。规则：1）维护基于复制索引的有序消息队列、每消息 `delivery_count` / `ttl` / `x-death` 历史栈，以及 `max-length` / `max-length-bytes` 溢出策略（`drop-head` 丢弃未在途队首并死信 vs `reject-publish` 拒绝新入队！）；2）实现 `SAC` 模式与普通多消费者优先级竞争模式，严格遵守每消费者 `prefetch` 上限与公平轮转（同优先级多消费者按轮转分发，高优先级未满 `prefetch` 前不向低优先级分发！）；3）精确处理 `Ack`（含 `multiple=true` 批量确认）、`Nack`/`Reject(requeue=true/false)` 与消费者异常断链回滚，确保 `delivery_count > delivery_limit` 精准触发死信（注意：`requeue=false` 直接死信不计入重试！）；4）实现 `x-death` 累加合并与死信环检测，并支持 `at-least-once` 死信事务确认（在目标死信队列确认落盘前不删除源队列死信条目，防进程崩溃丢失死信！）。验收覆盖 `SAC` 断链在途重入队首无缝切主、`delivery_limit` 精准截断转死信、`x-death` 计数累加与死信环破除、`drop-head` 不误删在途消息及 `at-least-once` 死信落盘原子性。
+# quorum
+
+Zero-dependency Go state machine for quorum-queue consumer scheduling and
+dead-letter flow. The package models the server-side rules around replicated
+indexes, single active consumer (SAC), prefetch, consumer priority, delivery
+limits, TTL, overflow, `x-death`, and at-least-once dead-letter confirmation.
+
+Module import:
+
+```go
+import quorum "prescreen.local/ps-014b29e6bc"
+```
+
+## Quick start
+
+```go
+broker := quorum.NewBroker()
+
+_, _ = broker.DeclareQueue(quorum.QueueConfig{Name: "orders.dlq"})
+_ = broker.DeclareExchange("orders.dlx")
+_ = broker.Bind("orders.dlx", "dead", "orders.dlq")
+
+queue, _ := broker.DeclareQueue(quorum.QueueConfig{
+    Name:                   "orders",
+    SAC:                    true,
+    DeliveryLimit:          3,
+    MaxLength:              100_000,
+    Overflow:               quorum.OverflowDropHead,
+    DeadLetterExchange:     "orders.dlx",
+    DeadLetterRoutingKey:   "dead",
+    DeadLetterConfirmation: quorum.DeadLetterConfirmAuto,
+})
+
+_, _ = queue.RegisterConsumer(quorum.ConsumerConfig{
+    ID: "worker-a", Priority: 10, Prefetch: 64,
+})
+
+_, _ = queue.Publish(quorum.Message{Body: []byte("order-1")})
+deliveries := queue.Dispatch()
+if len(deliveries) > 0 {
+    _, _ = queue.Ack(deliveries[0].ConsumerID, deliveries[0].Tag, false)
+}
+```
+
+## Scheduling invariants
+
+- Every new message gets a monotonically increasing immutable `Index`.
+  Requeueing keeps the original index; the ready slice defines visible order.
+- `SAC` elects one active consumer by `(priority DESC, register_seq ASC)`.
+  Only that consumer receives messages. A consumer that registers with a
+  higher rank can take over while the current active consumer has no
+  unacknowledged deliveries. Cancel and disconnect always roll back in-flight
+  messages in delivery-tag order, increment `DeliveryCount`, prepend survivors
+  to the queue head, and elect the next active consumer.
+- Normal mode serves the highest priority consumer with free prefetch capacity.
+  Consumers at the same priority rotate round-robin. A lower priority consumer
+  is not served while a higher priority consumer still has capacity.
+- `Prefetch <= 0` means unlimited. A positive value is a hard cap on that
+  consumer's unacknowledged deliveries.
+- `Ack(tag, multiple=true)` acknowledges every delivery up to and including
+  `tag`; tag `0` acknowledges all outstanding deliveries for that consumer.
+
+## Delivery and dead-letter rules
+
+- `DeliveryCount` starts at zero. `Nack(requeue=true)` and consumer
+  disconnect/cancel increment it before checking the limit. A message is
+  dead-lettered as `delivery_limit` only when
+  `DeliveryCount > DeliveryLimit`. `DeliveryLimit == 0` means unlimited.
+- `Nack`/`Reject(requeue=false)` dead-letters immediately as `rejected` and
+  does not increment the retry count.
+- Ready messages can expire by per-message or queue-default TTL. In-flight
+  messages are never expired. Expiry dead-letters as `expired`.
+- `max-length` and `max-length-bytes` count ready messages only. In-flight
+  messages never count and are never evicted. `drop-head` evicts the oldest
+  ready message (dead-lettering as `maxlen`); `reject-publish` returns
+  `ErrQueueFull` for a publish that would exceed a limit.
+- Dead-letter routing uses a direct exchange and the configured
+  `DeadLetterRoutingKey` (falling back to the message routing key).
+- `x-death` is present in both `Message.XDeath` and
+  `Message.Headers["x-death"]`. Entries merge by `(queue, reason)` by adding
+  `count` and replacing `time`.
+- Before routing, any target queue already present in the message's x-death
+  path is excluded. A self-route or an all-targets-visited route is dropped
+  immediately, which breaks dead-letter cycles.
+
+## At-least-once dead-letter confirmation
+
+`DeadLetterConfirmAuto` is the default: target persistence is modeled as
+synchronous and the source is removed in the same broker critical section.
+
+For an observable crash boundary, use `DeadLetterConfirmManual`:
+
+1. A dead-letter transition stages target messages without making them ready.
+2. The source message remains resident as `pending-dead-letter`.
+3. `Broker.PendingDeadLetters()` or `Queue.PendingDeadLetters()` exposes the
+   recoverable transaction.
+4. `ConfirmDeadLetter(id)` atomically makes every target message ready and
+   removes the source message.
+5. `RollbackDeadLetter(id)` discards staged targets and restores the source
+   message to the queue head.
+
+This ensures the source dead-letter entry is never deleted before the target
+write is confirmed.
+
+## Inspection
+
+`Queue.Snapshot()` returns ready, in-flight, pending dead-letter state,
+consumer views, ready byte count, active consumer, and last replicated index.
+`Queue.ReadyMessages()` and `Queue.InFlightDeliveries()` expose ordered
+snapshots for tests and operational tooling.
+
+Run the acceptance suite with:
+
+```sh
+go test -race ./...
+```
