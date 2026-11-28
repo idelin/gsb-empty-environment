@@ -1,7 +1,77 @@
-数字取证与恶意磁盘镜像分析引擎需要在用户态直接解析原始 NTFS 分区镜像，识别攻击者构造的恶意 MFT（Master File Table）记录、畸形 Fixup 更新序列、带符号整数溢出的非驻留属性 Data Runs（Runlist）以及利用 Alternate Data Streams（ADS）或孤立父目录环路隐藏的恶意载荷。请在当前仓库中实现一个可嵌入的 C++17 静态库（仅提供头文件与库接口，零第三方依赖，`-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警编译）：
+# NTFS Forensics
 
-1. **NTFS Boot Sector（VBR）与 MFT 定位校验**：解析偏移 0 的 512 字节引导扇区（`OEM ID == "NTFS    "`、`BytesPerSector` 512–4096 的 2 的幂次、`SectorsPerCluster`、`TotalSectors`、`MftCluster`、`MftMirrCluster`、有符号编码的 `ClustersPerFileRecordSegment` 精确换算 MFT 记录字节长度），校验卷总大小不越界、MFT 起始偏移合法且不超出镜像边界。
-2. **MFT 记录头、Fixup Array（USA）恢复与属性列表遍历**：逐条解析 MFT 记录（魔数 `FILE`、`UpdateSequenceOffset`/`UpdateSequenceSize`、`FirstAttributeOffset`、`BytesInUse`、`BytesAllocated`），严格校验 Fixup 数组越界及每个 512 字节扇区末尾 2 字节与 USN 签名的一致性（不一致即报扇区损坏/篡改）；在恢复原始扇区尾字节后顺序遍历属性链直至 `0xFFFFFFFF` 结束符，拒绝属性长度小于最小头长、未按 8 字节对齐、超出 `BytesInUse` 或形成无限循环的恶意属性头。
-3. **Data Runs（Runlist）有符号变长偏移解码与 ADS/环路安全审计**：对非驻留 `$DATA`（`0x80`）属性实现完整的 Runlist 解码（高 4 位为有符号相对 LCN 偏移字节数、低 4 位为无符号簇长字节数，正确处理二进制补码符号扩展与稀疏 Run），严格拦截：(a) 相对偏移累加导致负 LCN 或超出 `TotalSectors` 的越界簇引用；(b) Runlist 长度超过 8 字节字段或 64 位整数溢出；(c) 两个不同文件（或同一文件的多个流）的非驻留簇区间互相交叉重叠（Cross-linked Clusters 藏毒）；(d) 从 `$FILE_NAME`（`0x30`）重建目录父子关系时存在目录环路，以及任意文件附带命名 Alternate Data Stream（`NameLength > 0` 的 `$DATA` 属性，如 `Zone.Identifier` 之外的隐藏可执行载荷）并输出精确流名与簇范围。
+`ntfs_forensics` 是一个零第三方依赖、可嵌入的 C++17 静态库，用于在用户态直接分析原始 NTFS 分区镜像。它不会挂载卷，也不依赖操作系统 NTFS 驱动。
 
-交付头文件、实现、构建配置与单元测试，覆盖合法 NTFS 镜像与驻留/非驻留文件解析、Fixup USN 失配篡改、Runlist 负偏移回绕与超大簇长溢出、跨文件交叉簇重叠、MFT 父引用环路以及命名 ADS 隐藏流检测等攻防用例。
+## 覆盖范围
+
+- 解析并验证 512 字节 NTFS VBR：OEM ID、扇区/簇大小、卷大小、MFT/MFTMirr 起始簇、负数或正数编码的 `ClustersPerFileRecordSegment`。
+- 校验 MFT 记录头、`BytesAllocated`/`BytesInUse`、属性区偏移和每条记录的 USA（Update Sequence Array）。
+- 校验每个扇区尾部的 USN，恢复被 Fixup 替换的原始尾字节后解析属性。
+- 顺序遍历属性链，拒绝过短、未对齐、越过 `BytesInUse`、零长度或缺少 `0xFFFFFFFF` 终止符的属性。
+- 完整解码 Data Runs：无符号簇长、二进制补码相对 LCN、稀疏 Run、8 字节字段上限和 64 位溢出检查。
+- 拒绝负 LCN、越过 `TotalSectors` 的簇引用，以及 VCN 覆盖范围不匹配。
+- 从 `$MFT` 的 `$DATA` Runlist 读取全部记录；无可用 Runlist 时可回退到从 `MftCluster` 开始的连续扫描。
+- 检测任意非驻留 `$DATA` 流之间的簇区间重叠，包括同一文件的多个流（Cross-linked Clusters）。
+- 从 `$FILE_NAME` 重建目录父子图，检测非根目录环路；根目录 MFT 5 的自引用是合法的。
+- 报告所有 `NameLength > 0` 的 `$DATA` 命名流，包括驻留和稀疏流，输出 UTF-8/UTF-16LE 流名和已分配簇范围。
+
+## 构建
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
+
+库目标为 `ntfs_forensics`，别名目标为 `ntfs_forensics::ntfs_forensics`。公共头文件为 `include/ntfs_forensics.hpp`。
+
+## 快速使用
+
+```cpp
+#include <ntfs_forensics.hpp>
+
+#include <iostream>
+
+int main() {
+    const ntfs::Result<ntfs::AnalysisReport> result =
+        ntfs::analyze_file("partition.img");
+    if (!result) {
+        std::cerr << result.error().message << " @ "
+                  << result.error().offset << '\n';
+        return 1;
+    }
+
+    const ntfs::AnalysisReport& report = result.value();
+    for (const ntfs::NamedDataStreamFinding& ads :
+         report.named_data_streams) {
+        std::cout << "MFT " << ads.mft_number << " stream "
+                  << ads.stream_name << " clusters " << ads.first_lcn
+                  << '-' << ads.last_lcn_inclusive << '\n';
+    }
+    for (const ntfs::ClusterOverlap& overlap : report.cluster_overlaps) {
+        std::cout << "cross-link at LCN " << overlap.overlap_first_lcn
+                  << '\n';
+    }
+    for (const ntfs::DirectoryCycle& cycle : report.directory_cycles) {
+        std::cout << "directory cycle with "
+                  << cycle.mft_numbers.size() << " records\n";
+    }
+    return report.has_critical_findings() ? 2 : 0;
+}
+```
+
+`analyze_image()` 对结构性损坏返回失败的 `Result`（例如 Fixup 失配、恶意属性长度或 Runlist 越界）。可成功完成解析但包含攻击特征时，返回成功报告，并在 `findings`、`cluster_overlaps`、`directory_cycles` 和 `named_data_streams` 中给出证据；`has_critical_findings()` 可用于快速判定。
+
+低层接口 `parse_boot_sector()`、`decode_runlist()` 和 `parse_mft_record()` 也公开，便于对已有取证流水线中的单个扇区、Runlist 或记录进行独立验证。
+
+## 测试
+
+单元测试使用自构造的原始 NTFS 镜像，覆盖：
+
+- 合法 VBR、正负记录长度编码、驻留与非驻留文件；
+- Fixup USN 篡改、USA 越界和 USA 数量错误；
+- 恶意属性长度与缺失终止符；
+- 负相对 LCN、超过 8 字节字段、稀疏 Run、VCN/LCN 64 位溢出；
+- 跨文件交叉簇和同一文件多流交叉簇；
+- `$FILE_NAME` 目录父引用环路；
+- 命名 ADS 隐藏流及精确簇范围。

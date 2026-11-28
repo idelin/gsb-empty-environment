@@ -1,0 +1,19 @@
+Start testing: Nov 29 00:51 CST
+----------------------------------------------------------
+1/1 Testing: ntfs_forensics_tests
+1/1 Test: ntfs_forensics_tests
+Command: "/Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28eVLHLtQKa/workspace/build-asan/ntfs_forensics_tests"
+Directory: /Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28eVLHLtQKa/workspace/build-asan
+"ntfs_forensics_tests" start time: Nov 29 00:51 CST
+Output:
+----------------------------------------------------------
+all NTFS forensics tests passed
+<end of output>
+Test time =   0.50 sec
+----------------------------------------------------------
+Test Passed.
+"ntfs_forensics_tests" end time: Nov 29 00:51 CST
+"ntfs_forensics_tests" time elapsed: 00:00:00
+----------------------------------------------------------
+
+End testing: Nov 29 00:51 CST

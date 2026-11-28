@@ -1,0 +1,2 @@
+/Library/Developer/CommandLineTools/usr/bin/ar qc libntfs_forensics.a CMakeFiles/ntfs_forensics.dir/src/ntfs_forensics.cpp.o
+/Library/Developer/CommandLineTools/usr/bin/ranlib libntfs_forensics.a
