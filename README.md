@@ -1,0 +1,7 @@
+云宿主存储安全准入模块在挂载不可信 Btrfs 磁盘镜像前，需要对原始小端二进制镜像中的超级块（偏移 `0x10000`）、系统块数组（`sys_chunk_array`）、Chunk Tree 与多级 B-Tree 节点进行离线结构与完整性审计，阻断恶意镜像通过伪造 CRC32C、构造非法的逻辑到物理 Chunk 映射重叠、B-Tree 键乱序/环路或叶节点项偏移越界触发宿主机内核 Btrfs 驱动内存越界或崩溃。请在当前仓库中实现一个可嵌入的 C++17 静态库（仅提供头文件与库接口，零第三方依赖，自行实现 Castagnoli CRC32C，`-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警编译）：
+
+1. **Btrfs Superblock（偏移 64KB）与 CRC32C 及 `sys_chunk_array` 严格解析**：校验魔数 `_BHRfS_M`、对偏移 `[0x20, 0x1000)` 重算 CRC32C 并比对首 32 字节 `csum` 字段；校验 `sectorsize`（4096–65536 的 2 的幂次）、`nodesize`（>= `sectorsize` 且 <= 65536）、`total_bytes` 不超出镜像长度、`sys_chunk_array_size <= 2048`；顺序解析 `sys_chunk_array` 中内联的 `(btrfs_disk_key, btrfs_chunk)` 对（校验 `key.type == CHUNK_ITEM (228)`、`num_stripes >= 1`、`stripe_len` 为 2 的幂次、物理偏移+长度不越界且无 64 位回绕），构建初始逻辑地址到物理地址映射表。
+2. **Chunk Tree 完整加载与逻辑/物理区间防重叠审计**：利用 `sys_chunk_array` 定位并遍历 `chunk_root` 对应的 Chunk Tree，补充加载全部 `CHUNK_ITEM` 映射；对完整 Chunk 映射表执行区间排序与冲突检查，拦截：(a) 两个 Chunk 的逻辑地址区间 `[logical, logical + length)` 发生重叠；(b) 物理 Stripe 区间覆盖 64KB 超级块保留区或不同 Chunk 的物理 Stripe 互相交叉重叠；(c) 引用不存在或未映射的逻辑地址。
+3. **通用 B-Tree（Root/FS/Extent Tree）节点校验与叶项偏移边界核验**：从 `root` 与 `chunk_root` 递归遍历内部节点（`level > 0`，`btrfs_key_ptr`）与叶节点（`level == 0`，`btrfs_item`），逐节点验证：头部 CRC32C、`fsid` 与超级块一致、`bytenr` 精确等于当前逻辑地址、`level` 严格递减至 0、所有 Key 按 `(objectid, type, offset)` 严格单调递增、节点指针无环路；在叶节点中校验全部 `btrfs_item` 的 `[101 + item.offset, 101 + item.offset + item.size)` 严格落在 `nodesize` 内且互不重叠、不侵入项头数组区。
+
+交付头文件、源码、构建配置与单元测试，覆盖合法 Btrfs 镜像与逻辑-物理翻译、超级块/节点 CRC32C 篡改、逻辑 Chunk 重叠与物理 Stripe 覆盖超级块、B-Tree 指针环路、Key 乱序及叶节点 `btrfs_item` 偏移越界重叠等攻防用例。
