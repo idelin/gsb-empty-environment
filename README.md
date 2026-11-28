@@ -1,0 +1,7 @@
+云平台镜像导入服务在接收用户上传的 QEMU QCOW2（v2/v3）虚拟机磁盘镜像前，必须在离线状态下完成元数据结构安全审计，严防恶意镜像利用 `backing_file` 路径注入读取宿主机任意文件（如 `/etc/shadow` 或块设备）、利用 L1/L2 与 Refcount 表重叠覆写元数据、或构造超大规模稀疏镜像/循环引用引发宿主机存储与内存耗尽。请在当前仓库中实现一个可嵌入的 C++17 静态库（仅提供头文件与库接口，零第三方依赖，`-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警编译）：
+
+1. **QCOW2 v2/v3 大端头部与 `backing_file` 逃逸强制阻断**：解析魔数 `QFI\xfb`（`0x514649FB`）、`version`（仅允许 2 或 3）、`backing_file_offset`/`backing_file_size`、`cluster_bits`（合法范围 9–21，即 512B–2MB）、`size`（虚拟磁盘大小，检查上限与防溢出）、`crypt_method`（拒绝已废弃不安全的旧版 AES 加密或未知加密模式）、`l1_size`/`l1_table_offset`、`refcount_table_offset`/`refcount_table_clusters`、`nb_snapshots`/`snapshots_offset` 及 v3 扩展头（`incompatible_features`、`refcount_order`、`header_length >= 104`）；默认策略下凡 `backing_file_offset != 0 || backing_file_size != 0` 直接判定为高危宿主机文件读取风险（若允许策略白名单，则提取路径字符串并严格拒绝绝对路径、`..` 遍历、协议前缀如 `nbd:`/`http:`/`file:` 及包含 NUL 字节）。
+2. **L1/L2 地址转换表与 Refcount 表簇对齐及元数据重叠检测**：校验 L1 表、`refcount_table`、所有有效 L2 表及 `refcount_block` 的起始偏移均按 `1 << cluster_bits` 簇对齐、落于实际镜像文件范围内且无 64 位溢出；遍历 L1 表项（提取 56 位 L2 偏移，校验保留位为零）与 L2 表项（区分标准簇与压缩簇，校验标准簇偏移对齐且不越界），构建全量宿主物理簇占用图，精准拦截：(a) 任意元数据簇（Header、L1、L2、Refcount Table/Block）互相重叠；(b) 任意数据簇回指覆盖 Header/L1/L2/Refcount 元数据簇（写时损坏宿主机元数据攻击）；(c) 多个 L2 条目指向同一可写数据簇（`COPIED` 标志置位）造成跨区域写污染。
+3. **Refcount 计数一致性校验**：根据 `refcount_order`（1–6，对应 1–64 位引用计数）解析所有 `refcount_block`，将实际统计出的每个宿主簇引用次数与 Refcount 表中记录值逐一比对，捕获引用计数归零却仍被引用（Use-After-Free 风险）或计数虚高/失配的恶意篡改镜像。
+
+交付头文件、源码、构建配置与单元测试，覆盖合法 QCOW2 v2/v3 镜像验证、`backing_file` 宿主机路径读取拦截、L2 数据簇覆盖 L1 元数据簇、两个 `COPIED` L2 项指向同簇冲突、Refcount 计数失配及非法 `cluster_bits` 等攻防用例。
