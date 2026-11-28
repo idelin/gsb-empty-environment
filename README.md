@@ -1,0 +1,7 @@
+企业统一目录代理网关在转发客户端发往域控的 LDAPv3（RFC 4511）原始二进制报文前，需要直接解析 BER 编码的 `LDAPMessage`、搜索过滤器（Filter）与绑定请求（BindRequest），防御攻击者利用空密码/匿名 Simple Bind 绕过、未受保护的明文降级、非规范 BER 长度/超深嵌套过滤器 DoS 以及 DN（Distinguished Name）十六进制转义/多值 RDN 混淆绕过访问控制策略。请在当前仓库中实现一个可导入的 Go 包（零外部依赖，仅使用 Go 标准库）：
+
+1. **LDAPv3 原始 BER 编码解析与畸形 TLV 防御**：自行实现 RFC 4511 BER 解码器解析 `LDAPMessage`（`messageID`、协议操作 CHOICE 与可选 `Controls`），严格校验长度边界、拒绝不定长（Indefinite-Length）编码、拒绝非最短长度编码、拒绝嵌套深度超过上限（防递归栈耗尽）及消息尾部未消费走私字节。
+2. **`BindRequest`（Tag `0x60`）安全降级与匿名认证拦截**：解析 `version`（强制要求 `version == 3`，拒绝 LDAPv2 降级）、`name`（DN）与 `authentication` CHOICE（Simple `[0]` vs SASL `[3]`）；严格拦截：(a) 匿名绑定（空 DN + 空密码）与 Unauthenticated Bind（非空 DN + 空密码，经典的 RFC 4513 认证绕过漏洞）；(b) 策略要求强认证时，拒绝 Simple 明文密码绑定或降级至弱 SASL 机制（如 `PLAIN`/`ANONYMOUS`），仅放行白名单机制（如 `GSSAPI`/`EXTERNAL`）并校验 TLS 传输标记。
+3. **`SearchRequest`（Tag `0x63`）过滤器 AST 与 DN 规范化防混淆策略引擎**：完整解析递归 `Filter` CHOICE（`and`/`or`/`not`/`equalityMatch`/`substrings`/`greaterOrEqual`/`lessOrEqual`/`present`/`approxMatch`/`extensibleMatch`），阻断空 `and`/`or` 永真注入、非法属性名注入及高危通配枚举（如 `(userPassword=*)` 或在受限子树外查询敏感属性）；实现完整的 RFC 4514 DN 解析与规范化器（正确解码 `\XX` 十六进制转义与特殊字符转义、忽略非引号内多余空格、统一属性类型小写及对多值 RDN 按规范排序），使攻击者无法通过将 `cn=Admin,ou=Sec` 变形为 `CN=\41dmin , OU=sec` 或交换多值 RDN 顺序绕过基于 `baseObject` 的子树访问控制黑名单。
+
+交付 Go 包源码与 `go test` 单元测试，覆盖合法 LDAPv3 Bind/Search 解析、非空 DN 空密码 Unauthenticated Bind 拦截、LDAPv2/弱 SASL 降级拒绝、十六进制转义与多值 RDN 混淆绕过黑名单阻断、不定长 BER 拒绝及敏感属性通配搜索拦截等场景。
