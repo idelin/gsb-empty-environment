@@ -1,7 +1,86 @@
-视频转码集群与浏览器媒体安全网关在解码不可信 Matroska/WebM（`.mkv`/`.webm`）EBML 二进制容器前，需要离线解析原始 EBML 元素树、`SeekHead` 索引与 `Tracks`/`Cluster` 块结构，防御攻击者构造非最短/全 0/超长 EBML VINT 整数溢出、`SeekHead` 互指环路导致解析器死循环、嵌套 `Master` 元素深度炸弹、未知尺寸（All-Ones）元素走私越界以及 `SimpleBlock` 轨道号越界引发的解码器堆溢出。请在当前仓库中实现一个可嵌入的 C++17 静态库（仅提供头文件与库接口，零第三方依赖，`-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警编译）：
+# ebmlsafe
 
-1. **EBML（RFC 8794）Element ID 与 Data Size VINT 严格解码器**：按 RFC 8794 实现 1–4 字节 Element ID VINT（保留最高位标记，拒绝首字节 `0x00`、超过 4 字节、全 0 或全 1 值以及非最短编码的 Element ID）和 1–8 字节 Data Size VINT（支持识别合法的全 1 Unknown-Sized 值且仅允许在 `Segment` 或 `Cluster` 等规范允许的 Master 元素上使用，严禁在普通叶子元素上使用 Unknown-Sized 制造无限吞噬走私）；校验每个定长子元素的 `[pos, pos + size)` 严格落于其父元素边界内且无 64 位回绕。
-2. **`EBML` Header、`Segment`、`Info` 与 `SeekHead` 指针环路审计**：校验文件必须以 `EBML`（`0x1A45DFA3`）开头，解析 `DocType`（`"matroska"` 或 `"webm"`）、`EBMLMaxIDLength <= 4`、`EBMLMaxSizeLength <= 8`；在 `Segment`（`0x18538067`）内解析所有 `SeekHead`（`0x114D9B74`）中的 `Seek` 条目（`SeekID` + 相对 `Segment` 数据起点的 `SeekPosition`），强制校验：(a) 每个 `SeekPosition` 落在 `Segment` 范围内且精确指向对应 `SeekID` 元素的真实字节起点；(b) 使用已访问偏移集合严格阻断 `SeekHead` 指向自身或另一 `SeekHead` 形成的循环引用环路；(c) 限制 Master 元素最大嵌套深度（如 32）阻断嵌套深度炸弹。
-3. **`Tracks` 与 `Cluster`/`SimpleBlock` 轨道交叉一致性与 lacing 边界核验**：解析 `Tracks`（`0x1654AE6B`）中全部 `TrackEntry` 的 `TrackNumber`（非零且不可重复）与 `TrackType`；遍历 `Cluster`（`0x1F43B675`）中的 `SimpleBlock`（`0xA3`）与 `Block`（`0xA1`），解码块头（VINT 轨道号、16 位大端相对时间戳、标志字节含 Lacing 模式：None/Xiph/Fixed-Size/EBML），严格校验：(a) 轨道号必须在 `Tracks` 中已定义；(b) Xiph/Fixed-Size/EBML Lacing 帧数与各帧尺寸之和严格不超出 `SimpleBlock` 载荷长度（阻断经典 Lacing 帧长下溢/越界堆溢出漏洞）。
+An embeddable, zero-dependency C++17 static library for offline hardening
+parsing of untrusted Matroska / WebM (`.mkv` / `.webm`) EBML containers.
+It is intended to run **before** a media pipeline ever hands bytes to a
+decoder: it reconstructs the raw EBML element tree, audits `SeekHead`
+pointer integrity, and cross-checks `Tracks` / `Cluster` block references and
+lacing boundaries.
 
-交付头文件、源码、构建配置与单元测试，覆盖合法 WebM/MKV 容器与三种 Lacing 模式验证、非最短 Element ID 与叶子元素全 1 未知尺寸拦截、`SeekHead` 自指/互指环路阻断、子元素越出父元素边界、重复 `TrackNumber` 以及 Xiph/EBML Lacing 帧长越界溢出等攻防场景。
+## Threat model
+
+The parser rejects the following malformed / hostile inputs with a typed
+error code instead of trusting them:
+
+- non-shortest (over-long), all-zero, all-ones or > 4 byte Element ID VINTs;
+- non-shortest Data Size VINTs and 64-bit range / wrap-around overflows;
+- unknown-sized (all-ones) VINTs anywhere except `Segment` / `Cluster`;
+- child elements whose `[pos, pos + size)` range escapes the parent;
+- master element nesting deeper than 32 levels (depth bombs);
+- `SeekHead` entries pointing outside the `Segment`, at the wrong element,
+  or forming self / mutual reference cycles;
+- duplicate or zero `TrackNumber` values and blocks referencing undeclared
+  tracks;
+- Xiph / fixed-size / EBML lacing headers whose frame counts or accumulated
+  frame sizes exceed the enclosing block payload.
+
+## Layout
+
+- `include/ebmlsafe/ebml_parser.hpp` - public API, error codes and data model;
+- `src/ebml_parser.cpp` - strict VINT decoder, element tree and auditors;
+- `tests/ebml_parser_test.cpp` - self-contained unit / attack tests;
+- `CMakeLists.txt` - static library `ebmlsafe` and `ebmlsafe_tests`.
+
+## Building
+
+```sh
+cmake -S . -B build
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
+
+Both targets compile with
+`-std=c++17 -Wall -Wextra -Wconversion -Wsign-conversion -Wshadow -Wpedantic
+-Werror`; the build is warning-free. Only the C++17 standard library is used,
+there are no third-party dependencies.
+
+## Minimal usage
+
+```cpp
+#include "ebmlsafe/ebml_parser.hpp"
+
+ebmlsafe::Document doc;
+ebmlsafe::ParseError err;
+if (!ebmlsafe::parseBuffer(bytes, size, doc, err)) {
+  // err.code is a typed ebmlsafe::ErrorCode, err.offset locates the element.
+  return reject(ebmlsafe::toString(err.code), err.offset);
+}
+for (const auto& block : doc.blocks) {
+  // block.trackNumber is guaranteed to exist in doc.tracks and every
+  // block.frameSizes entry is proven to fit inside the block payload.
+}
+```
+
+## Security invariants
+
+- Every known-sized element is checked with overflow-safe addition so that
+  `dataPos + dataSize` cannot wrap, and the resulting half-open range must be
+  fully contained in the nearest parent's data region.
+- Unknown-sized elements consume only the remainder of their enclosing
+  region, so an all-ones VINT on a leaf cannot swallow following elements.
+- `SeekPosition` values are resolved relative to the `Segment` data origin,
+  bounds-checked, and required to land exactly on a header whose Element ID
+  matches the accompanying `SeekID`; traversal through `SeekHead` pointers
+  tracks the active offset path and aborts on the first repeated offset.
+- Block lacing is fully decoded (including signed EBML delta VINTs) and the
+  sum of every declared frame is proven to fit inside the block payload
+  before any frame offset is reported to the caller.
+
+## Test matrix
+
+The test suite synthesizes containers byte-for-byte and covers: valid
+`webm` / `matroska` documents, unknown-sized `Segment` / `Cluster`, all three
+lacing modes with exact frame-size assertions, over-long Element IDs, leaf
+unknown-size rejection, self and mutual `SeekHead` cycles, out-of-parent
+children, depth bombs, duplicate tracks, unknown track references and Xiph /
+EBML lacing overflow / underflow attacks.

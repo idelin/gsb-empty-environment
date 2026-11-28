@@ -1,0 +1,19 @@
+Start testing: Nov 29 05:49 CST
+----------------------------------------------------------
+1/1 Testing: ebmlsafe_tests
+1/1 Test: ebmlsafe_tests
+Command: "/Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28eVLHLsukC/workspace/build2/ebmlsafe_tests"
+Directory: /Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28eVLHLsukC/workspace/build2
+"ebmlsafe_tests" start time: Nov 29 05:49 CST
+Output:
+----------------------------------------------------------
+FAIL /Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28eVLHLsukC/workspace/tests/ebml_parser_test.cpp:227: parseOk(validWebm({}, block), doc, err)
+<end of output>
+Test time =   0.30 sec
+----------------------------------------------------------
+Test Failed.
+"ebmlsafe_tests" end time: Nov 29 05:49 CST
+"ebmlsafe_tests" time elapsed: 00:00:00
+----------------------------------------------------------
+
+End testing: Nov 29 05:49 CST

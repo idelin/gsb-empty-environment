@@ -1,0 +1,3 @@
+ebmlsafe_tests 0 0
+---
+ebmlsafe_tests
