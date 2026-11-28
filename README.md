@@ -1,0 +1,7 @@
+云宿主机存储安全扫描模块在挂载不可信虚拟机磁盘镜像前，需要对原始大端 XFS v5 镜像的超级块（Superblock）、分配组空闲空间头（AGF）、Inode 分配头（AGI）以及内部 B+Tree 索引结构做离线静态审计，防止恶意镜像利用伪造超级块校验和、B+Tree 兄弟/子节点指针环路、关键字乱序或目录短形式（Short-form）偏移越界触发宿主机内核 XFS 驱动越界读写或死锁。请在当前仓库中实现一个可嵌入的 C++17 静态库（仅提供头文件与库接口，零第三方依赖，自行实现 Castagnoli CRC32C，`-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警编译）：
+
+1. **XFS v5 大端 Superblock 与 CRC32C 校验及 AG 几何一致性审计**：解析偏移 0 的大端超级块（魔数 `XFSB` `0x58465342`、`sb_blocksize` 512–65536 的 2 的幂次且与 `sb_blocklog` 一致、`sb_dblocks`、`sb_agblocks`、`sb_agcount`、`sb_inodesize` 256–2048、`sb_sectsize`、`sb_versionnum` v5 标记及 `sb_crc`），将 `sb_crc` 字段清零后重算扇区级 CRC32C 并比对；校验 `sb_agcount * sb_agblocks` 与 `sb_dblocks` 关系、各分配组（AG）起止扇区不超出镜像总长度且无 64 位溢出。
+2. **AGF / AGI 头与 B+Tree（`AB3B`/`AB3C`/`IBT3`）节点环路及不变量核验**：对每个 AG 解析偏移 1 扇区的 AGF（魔数 `XAGF`、`agf_seqno == ag_index`、CRC32C）与偏移 2 扇区的 AGI（魔数 `XAGI`、`agi_seqno == ag_index`、CRC32C）；分别从 AGF 的空闲空间 B+Tree 根块号与 AGI 的 Inode B+Tree 根块号出发递归遍历所有内部节点与叶节点，逐块验证 v5 块头魔数、CRC32C、层级 `bb_level` 严格逐层递减至 0、`bb_numrecs` 不超出块容量、同层左右兄弟指针（`leftsib`/`rightsib`）互为镜像且无环路、节点内关键字严格单调递增、以及叶节点记录的起始块/长度不超出所属 AG 边界且互不重叠。
+3. **XFS v3 Inode 与 Short-form 目录偏移越界审计**：解析指定根/目标 Inode（魔数 `IN`、`di_version == 3`、CRC32C），对目录型 Inode 的本地短形式（`XFS_DINODE_FMT_LOCAL`）解析条目计数、变长文件名长度与父 Inode 号，严格核验所有条目总字节数不超过 Inode 数据叉容量、文件名不含 `/` 或 `\0`、且引用的子 Inode 号均有效不越界。
+
+交付头文件、源码、构建配置与单元测试，覆盖合法 XFS v5 镜像构造与全量验证、CRC32C 篡改、B+Tree 兄弟/子指针环路、叶节点空闲区间重叠越界、AG 序号错配以及 Short-form 目录条目长度溢出等攻防测试。
