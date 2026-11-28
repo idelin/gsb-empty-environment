@@ -1,7 +1,76 @@
-浏览器图像渲染管线与操作系统图形服务在处理图片内嵌的 ICC Color Profile（ISO 15076-1 v2/v4）时，频发因恶意 Tag Table 偏移越界、`lut8Type`/`lut16Type`/`mAB ` 多维查找表（CLUT）网格点数指数乘法溢出或曲线表（`curv`/`para`）截断引发的远程堆溢出漏洞。请在当前仓库中实现一个可嵌入的 C++17 静态库（仅提供头文件与库接口，零第三方依赖，`-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警编译）：
+# ICC Profile Validator
 
-1. **128 字节大端 ICC Header 与 Tag Table 严格解析**：校验 `ProfileSize` 精确等于输入字节流长度（>= 128，拒绝尾部走私与截断）、魔数 `"acsp"`（偏移 36–39）、版本号（Major 2 或 4）、合法 Device Class（`scnr`/`mntr`/`prtr`/`link`/`spac`/`abst`/`nmcl`）、Data Color Space 与 PCS（`XYZ ` 或 `Lab `）以及 4 字节对齐的 `TagCount`；解析 `TagCount` 条 12 字节 `(signature, offset, size)` 记录，严格校验：(a) 禁止重复 Tag Signature 混淆；(b) 每条 Tag 的 `offset >= 128 + 4 + TagCount * 12`（禁止回指覆盖 Header 或 Tag Table）、4 字节对齐且 `offset + size` 无 32 位溢出且不超出 `ProfileSize`；(c) 允许按规范两个 Tag 完全共享同一 `(offset, size)`，但严禁任意两条 Tag 存在**部分区间重叠**（Partial Overlap 藏毒/混淆）。
-2. **多维查找表（`mft1` lut8 / `mft2` lut16 / `mAB ` / `mBA `）维度指数溢出与内部偏移审计**：解析全部 LUT 型 Tag 的输入通道数 `i`（1–15）、输出通道数 `o`（1–15）与网格点数 `g`（或 `mAB ` 中各维独立网格数组 `grid_points[0..i-1]`）；使用防溢出 64 位安全乘法计算 CLUT 总元素数 `o * (g^i)`（或 `o * prod(grid_points)`），拦截任何乘法溢出或总字节数超过可配置安全上限的指数级内存炸弹；验证输入表、CLUT 与输出表总长度不超过 Tag `size`；对 `mAB `/`mBA ` 进一步校验内部 5 个子偏移（B-Curve、Matrix、M-Curve、CLUT、A-Curve）均 4 字节对齐、落于 Tag 边界内且子结构互不重叠。
-3. **曲线与文本描述 Tag（`curv`/`para`/`mluc`）边界一致性核验**：解析 `curv`（计数 `n` 与 `2*n` 字节边界）、`para`（`funcType ∈ 0..4` 精确对应 1/3/4/5/7 个 4 字节 s15Fixed16 参数，拒绝未知函数类型与长度不足）以及 `mluc` 多语言 Unicode 记录表（校验每条 `(length, offset)` 落于 Tag 内且为偶数 UTF-16BE 字节数）。
+一个可嵌入的 C++17 静态库，用于在把 ICC Profile 交给色彩管理或图像解码器之前，
+对 ISO 15076-1（ICC v2/v4）字节流做结构与边界审计。实现零第三方依赖，只依赖
+C++17 标准库。
 
-交付头文件、源码、构建配置与单元测试，覆盖合法 ICC v2/v4 配置文件验证、重复 Tag 与部分区间重叠拦截、Tag 回指覆盖头部、`lut16` 高维 `g^i` 指数溢出炸弹、`mAB ` 内部子偏移重叠越界以及非法 `para` `funcType` 阻断等攻防用例。
+## 构建与测试
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+```
+
+库目标为 `icc_validator`，CMake 别名是 `icc::validator`。库和测试目标均以
+`-std=c++17 -Wall -Wextra -Wconversion -Werror`（MSVC 为 `/W4 /WX`）编译。
+
+## 使用
+
+```cpp
+#include "icc_validator.hpp"
+
+#include <vector>
+
+std::vector<std::uint8_t> bytes = load_profile();
+
+icc::ValidationOptions options;
+options.max_clut_elements = 1U << 20;   // 每个 CLUT 最多约 100 万项
+options.max_clut_bytes = 8U << 20;      // 每个 CLUT 最多 8 MiB
+
+const icc::ValidationResult result =
+    icc::validate_profile(bytes, options);
+if (!result.ok()) {
+    // result.error.code / tag_index / tag_signature / offset / message
+    log_rejection(result.error);
+}
+```
+
+`icc::ProfileValidator` 提供同样的能力：
+
+```cpp
+icc::ProfileValidator validator(options);
+const icc::ValidationResult result = validator.validate(bytes);
+```
+
+`max_clut_elements` 与 `max_clut_bytes` 的值为 `0` 时拒绝所有非空 CLUT；
+设置为 `UINT64_MAX` 可关闭对应限制。默认限制分别为 16,777,216 个元素和
+64 MiB。限制针对解码后的 CLUT，在计算尺寸之后、任何分配之前执行。
+
+## 校验范围
+
+- 128 字节大端 Header：`ProfileSize` 精确匹配输入长度、`acsp` 魔数、ICC
+  Major 版本 2/4、Device Class、Data Color Space、PCS 为 `XYZ ` 或 `Lab `。
+- Tag Table：TagCount 与表边界、重复签名、回指 Header/Tag Table、4 字节
+  对齐、32 位范围溢出、ProfileSize 越界。
+- Tag 区间：任意两条 Tag 仅允许完全相同的 `(offset, size)` 共享；包含、
+  相交或部分区间重叠一律拒绝。
+- `mft1` / `mft2`：输入/输出通道 1..15、网格点数 2..255，使用 64 位受检
+  乘法和加法计算 `o * g^i`、CLUT 字节数及输入表/CLUT/输出表总长度。
+- `mAB ` / `mBA `：输入/输出通道、逐维网格点、精度、CLUT 指数乘积、
+  B-Curve/Matrix/M-Curve/CLUT/A-Curve 五个内部偏移的对齐、边界、长度和
+  相互重叠。
+- `curv` / `para`：曲线计数与 2 字节表、参数函数类型 0..4 对应的
+  1/3/4/5/7 个 s15Fixed16 参数及截断检查。
+- `mluc`：记录表尺寸、每条记录 `(length, offset)` 范围以及偶数
+  UTF-16BE 字节长度。
+- 未识别的 Tag 类型保持不透明，但仍受 Tag Table、区间和最小 8 字节类型
+  头的通用约束。
+
+## 测试覆盖
+
+`tests/test_icc_validator.cpp` 覆盖合法 v2/v4 Profile、合法 `mft1`/`mft2`/
+`mAB `、重复 Tag、包含与部分区间重叠、完全共享 Tag、Tag 回指/越界/未对齐/
+32 位溢出、`lut16` 的 `g^i` 元素与字节溢出、可配置 CLUT 上限、`mAB ` 子偏移
+重叠与越界、CLUT 网格乘积炸弹、非法/截断 `para`、截断 `curv` 以及非法
+`mluc` 文本范围。
