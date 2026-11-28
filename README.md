@@ -1,7 +1,113 @@
-字节码安全网关在将不可信 Java `.class` 文件送入插件沙箱或静态分析引擎前，需要对其原始大端二进制结构做底层格式与字节码控制流验证，防止恶意类文件通过常量池索引越界/循环引用、`Code` 属性指令流截断、非法跳转至指令中间字节、异常表越界或超高 `max_stack`/`max_locals` 触发解析器漏洞与逃逸。请在当前仓库中实现一个可嵌入的 C++17 静态库（仅提供头文件与库接口，零第三方依赖，`-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警编译）：
+# ClassGuard
 
-1. **Class 头部与常量池（Constant Pool）严格解析及引用环路检测**：校验魔数 `0xCAFEBABE`、版本号范围（major 45–66）、`constant_pool_count >= 1`；按 JVMS 规范解析全部常量池 Tag（1 `Utf8`、3 `Integer`、4 `Float`、5 `Long` 占两槽、6 `Double` 占两槽、7 `Class`、8 `String`、9/10/11 `Fieldref`/`Methodref`/`InterfaceMethodref`、12 `NameAndType`、15 `MethodHandle`、16 `MethodType`、17 `Dynamic`、18 `InvokeDynamic`、19/20 `Module`/`Package`），严格校验 `Long`/`Double` 占位不越界、Modified UTF-8 合法性（禁止非法 0x00 或截断多字节序列）、以及所有内部索引引用指向有效且类型匹配的槽位；通过有向图遍历检测常量池间接引用环路（如 `NameAndType` 或 `Class` 交叉非法引用）。
-2. **类声明、字段/方法表与属性长度边界审计**：校验 `access_flags` 合法组合（如不能同时 `ABSTRACT` 与 `FINAL`）、`this_class`/`super_class` 指向有效 `CONSTANT_Class` 且 `this_class != super_class`、`interfaces` 无重复；遍历全部字段、方法及属性（`Code`、`Exceptions`、`BootstrapMethods` 等），验证每个属性声明长度严格消费完毕、无截断或尾部未消费走私字节。
-3. **`Code` 属性字节码指令边界与控制流完整性验证**：解析 `max_stack`、`max_locals`、`code_length`（`1 <= code_length < 65536`）、字节码数组与 `exception_table`；按 JVMS 指令表逐条解码指令长度（包含变长指令 `tableswitch`/`lookupswitch` 含 4 字节对齐填充与 `wide` 前缀指令），记录所有合法指令起始偏移集合；核验：(a) 末尾指令不得截断超出 `code_length`；(b) 所有条件/无条件跳转（`ifeq..jsr`/`goto`/`goto_w`/`tableswitch`/`lookupswitch`）的目标偏移必须精确落在合法指令起始偏移集合内（禁止跳转到指令操作数中间实施字节码混淆）；(c) `exception_table` 每条记录满足 `start_pc < end_pc <= code_length` 且 `start_pc`/`end_pc`/`handler_pc` 均为有效指令边界，`catch_type` 为 0 或有效 `CONSTANT_Class`；(d) 局部变量访问指令索引不超过 `max_locals`（`long`/`double` 占两槽）。
+`classguard` is a dependency-free C++17 static library for validating untrusted
+Java `.class` files before they reach a plugin sandbox or static analyzer. It
+performs structural parsing, constant-pool graph validation, attribute boundary
+auditing, and bytecode control-flow validation directly on big-endian class-file
+bytes.
 
-交付头文件、源码、构建配置与单元测试，覆盖合法 `.class` 解析与控制流校验、`Long` 双槽越界、常量池类型错配、`goto` 跳入指令中间字节混淆、`tableswitch` 填充/区间溢出、异常表 `start_pc >= end_pc` 及 `max_locals` 越界等攻防测试。
+## Integration
+
+```cpp
+#include "classguard/class_file_validator.h"
+
+std::vector<std::uint8_t> class_bytes = ReadUntrustedUpload();
+
+classguard::ValidationOptions policy;
+policy.max_stack_limit = 1024;   // optional gateway hardening
+policy.max_locals_limit = 4096;
+
+const classguard::ValidationResult result =
+    classguard::validate_class(class_bytes, policy);
+
+if (!result.ok()) {
+    const classguard::Diagnostic& diagnostic = result.diagnostics.front();
+    RejectUpload(diagnostic.code, diagnostic.offset, diagnostic.message);
+}
+```
+
+The library never retains the input buffer. Validation is fail-fast and returns
+the first structural or control-flow violation. Diagnostics contain an absolute
+byte offset into the original class file.
+
+Available entry points:
+
+- `validate_class(const std::uint8_t*, std::size_t, options)`
+- `validate_class(const std::vector<std::uint8_t>&, options)`
+- `validate_class_file(const std::string&, options)`
+
+`ValidationOptions` defaults to the JVMS `u2` limits for `max_stack` and
+`max_locals`, a 65535-byte code limit, and a 64 MiB file limit. Gateways should
+tighten the stack/local/code limits to their own plugin policy.
+
+## Validation Coverage
+
+**Class header and constant pool**
+
+- `0xCAFEBABE` magic, major version 45..66, and `constant_pool_count >= 1`.
+- All JVMS constant pool tags 1, 3-12, and 15-20, including two-slot
+  `Long`/`Double`.
+- Modified UTF-8 structure, raw NUL rejection, and truncated/overlong sequence
+  rejection.
+- Tag-correct internal references, including `MethodHandle` reference-kind
+  rules, class/name-and-type references, method types, dynamic constants,
+  modules, and packages.
+- Iterative directed-graph traversal over constant-pool references to reject
+  indirect cycles without recursive stack growth.
+
+**Class, member, and attribute boundaries**
+
+- Class, field, and method access-flag combinations, valid `this_class` and
+  `super_class`, distinct this/super entries, and duplicate interfaces by both
+  constant index and class name.
+- Field and method name/descriptor references.
+- Strict attribute-length consumption for `Code`, `Exceptions`,
+  `BootstrapMethods`, `ConstantValue`, `StackMapTable`, `LineNumberTable`,
+  `LocalVariableTable`, `LocalVariableTypeTable`, `InnerClasses`,
+  `EnclosingMethod`, nest/record/permitted-subclass attributes, and related
+  structural attributes.
+- Truncated attributes, oversized declared lengths, unconsumed in-attribute
+  tails, and trailing class-file bytes.
+
+**Code and control flow**
+
+- `1 <= code_length <= 65535`, `max_stack`/`max_locals` policy limits.
+- Complete instruction decoding, including `wide`, `tableswitch`, and
+  `lookupswitch`, with switch alignment padding and 32-bit range overflow
+  handling.
+- Branch targets must be exact instruction starts for conditional branches,
+  `goto`/`jsr`, `goto_w`/`jsr_w`, `ifnull`/`ifnonnull`, and both switch forms.
+- `exception_table` range and boundary checks plus `catch_type` validation.
+- Local-slot checks for every load/store, implicit local opcode, `iinc`, `ret`,
+  and `wide` form; `long`/`double` accesses require two available slots.
+- Bytecode constant-pool operands are type-checked for fields, invokes, `ldc`,
+  type instructions, arrays, and dynamic call sites.
+
+## Build and Test
+
+The library and tests are compiled with `-std=c++17 -Wall -Wextra
+-Wconversion -Werror` on Clang/GCC.
+
+```sh
+cmake -S . -B build -DBUILD_TESTING=ON
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
+
+The test suite constructs class files in memory and covers:
+
+- valid class parsing and branch/exception control flow;
+- valid `tableswitch`, `lookupswitch`, and `wide` instructions;
+- `Long`/`Double` reserved-slot overflow;
+- constant-pool type mismatch and reference cycles;
+- invalid Modified UTF-8;
+- `goto` and switch targets inside instruction bytes;
+- switch padding and range overflow;
+- exception table `start_pc >= end_pc`;
+- `max_locals` overflow for implicit, explicit, and `wide` local accesses;
+- truncated instructions, attribute tails, and configurable stack/local limits.
+
+The validator is a format and control-flow gate. It does not perform full JVM
+type-state verification or replace the downstream sandbox. Keep `Code` size,
+stack/local budgets, file size, and timeout policies tighter than the JVMS
+absolute maxima where the plugin environment permits.
