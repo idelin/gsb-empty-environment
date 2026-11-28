@@ -1,1 +1,115 @@
-自治系统边界路由器（ASBR）依靠 RPKI 路由起源验证（ROV, RFC 6811）、RTR v1 协议增量缓存同步（RFC 8210）与新兴的 **ASPA（Autonomous System Provider Authorization, draft-ietf-sidrops-aspa-verification）** 共同阻断 BGP 前缀劫持与路由泄漏（Route Leak）。两套校验机制的边界逻辑都极易误杀合法路由或放行劫持：1）**ROV 三态判定（`Valid`/`Invalid`/`NotFound`）**：一个前缀 `(P/len, OriginAS)` 仅当被至少一条 ROA 覆盖（`ROA.prefix` 包含 `P/len`）却没有任何覆盖 ROA 同时满足 `ROA.asn == OriginAS && len <= ROA.maxLength` 时，才判为 `Invalid`；若没有任何 ROA 覆盖该前缀，则判为 `NotFound`（注意：`AS 0` 的 ROA 永远令对应前缀所有起源 AS 判为 `Invalid`！）；2）**RTR v1 事务原子应用与回滚**：同步器收到 `CacheResponse -> (IPv4/IPv6 Prefix Announce/Withdraw & ASPA PDU...) -> EndOfData(serial)` 时，在 `EndOfData` 到达前绝不可把半截更新暴露给路由表，且遇到 `SessionID` 变化或 `CacheReset` 必须清空旧缓存全量重建，遇到 `Withdraw` 不存在的条目或重复 `Announce` 必须按 RFC 8210 报 `CorruptData` 错误；3）**ASPA 谷底自由（Valley-Free）路径验证**：基于全局 `Customer -> ProviderSet` 授权表，对展开去重（移除 AS-Prepending！）后的 `AS_PATH` 结合邻居关系（从 `Customer`/`Peer` 收到 vs 从 `Provider` 收到！）执行严格上行/下行坡度检查（区分 `Up-Ramp` 与 `Down-Ramp`：从 `Customer`/`Peer` 收到时整条路径必须是纯上行坡，任意一跳不是 Provider 关系即判 `Invalid`！从 `Provider` 收到时允许先上行坡后下行坡，仅当上行坡顶与下行坡顶之间出现无法由授权解释的“谷底泄漏”间隔时判 `Invalid`，存在缺失 ASPA 记录的跳时判 `Unknown`！）。为 BGP 路由安全控制面交付可导入的零外部依赖 Go RPKI ROV + RTR 同步 + ASPA 路径校验包。规则：1）实现 IPv4/IPv6 前缀基数树 ROA 存储与 RFC 6811 精确三态 ROV 判定（含 `maxLength` 越界与 `AS 0` 阻断）；2）实现 RTR v1 协议二进制 PDU 编解码与事务双缓冲快照切换（`SerialQuery`/`ResetQuery`/`CacheResponse`/`IPv4`/`IPv6`/`EndOfData`/`CacheReset`/`ErrorReport`）；3）严格实现 ASPA 对 `Customer`/`Peer`/`Provider` 三类对等关系的上行/下行坡度判定算法（含 AS-Prepending 折叠、检测 `AS_SET` 直接判 `Invalid` 及区分 `Valid`/`Invalid`/`Unknown`）。验收覆盖多条重叠 ROA 交错 `maxLength` 与 `AS 0` 判定、RTR 事务 `EndOfData` 原子提交与 `CacheReset` 切换、以及 ASPA 在客户/对等/上游三类邻居下的路由泄漏拦截与缺失记录 `Unknown` 边界。
+# RPKI ROV + RTR v1 + ASPA
+
+Zero-dependency Go packages for BGP routing-security control planes:
+
+| Package | Import path | Purpose |
+| --- | --- | --- |
+| `rov` | `prescreen.local/ps-8c44743dd3/rov` | IPv4/IPv6 ROA prefix trie and RFC 6811 three-state ROV |
+| `rtr` | `prescreen.local/ps-8c44743dd3/rtr` | RTR v1 binary PDU codec, transactional cache sync, immutable snapshots |
+| `aspa` | `prescreen.local/ps-8c44743dd3/aspa` | ASPA Customer -> ProviderSet table and valley-free AS_PATH verification |
+
+All packages use only the Go standard library.
+
+## ROV
+
+`rov.Table` stores ROAs in separate IPv4 and IPv6 binary tries. A lookup visits
+only the ROAs on the query prefix's ancestor path.
+
+```go
+table := rov.NewTable()
+_ = table.AddString("192.0.2.0/24", 24, 64500)
+_ = table.AddString("192.0.2.0/24", 24, 0) // AS0 negative ROA
+
+result := table.Validate(netip.MustParsePrefix("192.0.2.0/24"), 64500)
+// result == rov.Invalid: AS0 wins over the positive ROA.
+```
+
+Semantics:
+
+- `NotFound`: no ROA prefix contains the route prefix.
+- `Invalid`: at least one ROA contains the route prefix, but none with
+  `ROA.ASN == origin && route length <= ROA.MaxLength`.
+- `Valid`: at least one covering ROA matches both origin ASN and maxLength.
+- An AS0 ROA whose prefix contains the route prefix is a negative attestation
+  and forces `Invalid`, even if another ROA would authorize the origin. AS0
+  covers the ROA prefix and all more-specific prefixes; its maxLength does not
+  weaken the negative attestation.
+- `MaxLength == 0` means "the ROA prefix length" for non-zero prefixes.
+
+## RTR v1
+
+The `rtr` package implements the RFC 8210 header and these PDUs:
+
+- `SerialNotify`, `SerialQuery`, `ResetQuery`, `CacheResponse`
+- `IPv4Prefix`, `IPv6Prefix`
+- `EndOfData`, `CacheReset`, `ErrorReport`
+- ASPA PDU type 11 (latest flags/customer/provider layout)
+
+`Synchronizer` uses double buffering. Payload PDUs are applied to a private
+pending snapshot and become visible only when `EndOfData` for the matching
+session arrives. A failed transaction is discarded without touching the
+published snapshot. A session-ID change or `CacheReset` clears the old cache so
+the next transaction is a full rebuild.
+
+Duplicate prefix announcements and withdrawals of unknown records return
+`ErrCorruptData` (RFC 8210 Corrupt Data).
+
+```go
+var sync rtr.Synchronizer
+_ = sync.Apply(&rtr.PDU{Type: rtr.TypeCacheResponse, SessionID: 7})
+announce, _ := rtr.NewIPv4Prefix(true, netip.MustParsePrefix("192.0.2.0/24"), 24, 64500)
+_ = sync.ApplyAll([]rtr.PDU{
+    announce,
+    rtr.NewEndOfData(7, 100),
+})
+snap := sync.Snapshot()
+roaTable := snap.ROVTable()
+aspaTable := snap.ASPATable()
+```
+
+## ASPA
+
+`aspa.Table` stores the global Customer -> ProviderSet authorization relation.
+`VerifyPath`/`VerifySegments` take an AS_PATH in normal BGP wire order:
+
+- `path[0]` is the neighbor from which the route was received.
+- `path[len-1]` is the origin.
+- Consecutive duplicate ASNs (AS-Prepending) are collapsed.
+- Any `AS_SET` or `AS_CONFED_SET` segment is `Invalid`.
+- An AS loop, an empty path, or AS0 in the path is `Invalid`.
+
+Neighbor relation selects the procedure:
+
+- `FromCustomer` / `FromPeer`: every hop must be an authorized
+  customer-to-provider up-ramp. Any explicit non-provider relationship is
+  `Invalid`; a missing ASPA record is `Unknown`.
+- `FromProvider`: an up-ramp followed by a down-ramp is accepted. If even the
+  maximum ramps cannot cover the path, the result is `Invalid`; if only missing
+  attestations prevent the minimum ramps from covering it, the result is
+  `Unknown`. A single lateral hop between the ramp apexes is allowed when both
+  directions are explicitly non-provider.
+
+```go
+table := aspa.NewTable()
+_ = table.Add(65012, 65011)
+_ = table.Add(65011, 65010)
+
+outcome := table.VerifyDetailed(
+    []aspa.ASN{65010, 65011, 65012},
+    aspa.FromCustomer,
+)
+// outcome.Result == aspa.Valid
+```
+
+## Tests
+
+```sh
+go test ./...
+go test -race ./...
+go vet ./...
+```
+
+The test suite covers overlapping ROAs with interleaved `maxLength` values and
+AS0 blocking, RTR `EndOfData` atomic commit / `CacheReset` / session changes /
+corruption handling, and ASPA route leaks and missing-attestation boundaries
+for customer, peer, and provider neighbors.
