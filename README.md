@@ -1,0 +1,7 @@
+终端取证与嵌入式数据库安全恢复组件在允许 SQLite 3 自动回放不可信的 Rollback Journal（`*.db-journal`）文件前，需要离线验证日志头、扇区对齐布局、每页 32 位 Nonce 校验和与目标页号范围，阻断攻击者利用伪造 Rollback Journal 注入越界页号、跨事务重放旧日志页（Checksum Initializer / Nonce 失配）、篡改回滚页数据或在多段热日志（Multi-section Hot Journal）尾部隐藏恶意覆盖页。请在当前仓库中实现一个可嵌入的 C++17 静态库（仅提供头文件与库接口，零第三方依赖，`-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警编译）：
+
+1. **28 字节大端 Journal Header 与扇区对齐严格解析**：校验 8 字节魔数 `d9 d5 05 f9 20 a1 63 d7`、32 位 `page_count`（支持正数与 `-1` 即 `0xFFFFFFFF` 未知计数模式）、32 位 `cksum_nonce`、32 位 `initial_db_pages`（回滚目标数据库原始页数）、32 位 `sector_size`（512–65536 的 2 的幂次）及 32 位 `page_size`（512–65536 的 2 的幂次，必须与目标主数据库页大小精确一致，拒绝不匹配或非 2 次幂值）；校验日志头占满完整 `sector_size` 字节（检查头后至扇区尾的填充区无异常截断）。
+2. **页记录遍历与 SQLite 3 规范步长 200 字节 Checksum 核验**：自偏移 `sector_size` 起顺序解析每条页记录（4 字节大端 `pgno` + `page_size` 字节页数据 + 4 字节大端 `checksum`），严格按 SQLite 3 源码 `pager_cksum` 算法实现校验和重算：初始值设为 `cksum_nonce`，从 `i = page_size - 200` 开始以步长 `-200` 递减至 `i > 0`，每步加上 `page_data[i]`（无符号字节，32 位无符号回绕加法），并将结果与记录尾部的 `checksum` 精确比对；严格拦截：(a) `pgno == 0` 或 `pgno > initial_db_pages`（越界页号注入）；(b) 校验和不匹配（跨事务旧页重放或页数据篡改）；(c) 同一事务段内重复出现相同 `pgno` 且页内容不同（双义性回滚覆盖攻击）。
+3. **多段热日志（Multi-Header Journal）与主库边界一致性审计**：当一条事务段结束后文件仍有剩余字节时，按 `sector_size` 向上对齐检查下一段是否以全零终结（正常提交后清零）或开启新的合法 8 字节魔数段（多事务同步模式），拒绝非全零且非合法魔数的尾部隐藏走私载荷，并汇总所有被修改页号与安全状态。
+
+交付头文件、源码、构建配置与单元测试，覆盖合法单段/多段 Rollback Journal 构造与 `pager_cksum` 验证、`page_size` 与主库失配、`pgno=0` 与 `pgno > initial_db_pages` 越界拦截、篡改步长 200 采样点触发校验和失配、同段重复冲突 `pgno` 及尾部非零走私检测等攻防场景。
