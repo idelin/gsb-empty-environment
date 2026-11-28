@@ -1,0 +1,7 @@
+多核裸金属安全监控器在初始化平台中断控制器前，需要对全部 I/O APIC 重定向表（Redirection Table）、本地 x2APIC ICR（Interrupt Command Register）策略以及 VT-d 中断重映射表（IRTA/IRTE）进行静态安全核验，防止恶意 PCIe 外设或受限分区的错误配置绕过中断重映射直接向安全核注入 NMI/SMI/INIT/SIPI 唤醒或劫持宿主机关键中断向量。请在当前仓库中实现一个可嵌入的 C++17 静态库（仅提供头文件与库接口，零第三方依赖，`-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警编译）：
+
+1. **I/O APIC 64 位重定向表项（RTE）与 Remappable Format 核验**：解析每个 I/O APIC 的版本寄存器（最大重定向项数 <= 239）及全部 64 位 RTE；强制要求所有未屏蔽（`Mask=0`）的外设 RTE 必须启用中断重映射格式（Bit 48 `Interrupt Format == 1`，拒绝 Compatibility Format 绕过重映射直达 CPU），提取 16 位 `Interrupt Index` 并校验其不超出 IRTA 表容量（`2^(S+1)` 条，最多 65536 条）。
+2. **128 位 VT-d IRTE 按位解析与源验证（Source Validation）审计**：从物理内存回调解析每个被引用索引对应的 128 位 IRTE（`P` Present、`FPD`、`DM` Destination Mode、`TM` Trigger Mode、`DLM` Delivery Mode、`V` Vector、`DST` 32 位 x2APIC 目标 ID、`SID` Source-ID、`SQ` Source-ID Qualifier、`SVT` Source Validation Type）；强制校验：(a) 所有外设中断的 `SVT` 必须启用源验证（`SVT == 0b01` 精确匹配 BDF 或合规总线范围 `0b10`，严格拒绝 `SVT == 0b00` 关闭源验证导致任意恶意设备伪造他人中断）；(b) 外设 IRTE 的 `DLM` 仅允许 `Fixed`（`0b000`）或 `Lowest Priority`（`0b001`），严禁外设配置 `SMI`（`0b010`）、`NMI`（`0b100`）、`INIT`（`0b101`）或 `ExtINT`（`0b111`）；(c) 校验 `Vector` 处于合法范围 `0x20..0xFE`（禁止覆盖 CPU 异常向量 `0x00..0x1F`）且目标 APIC ID 属于该设备归属分区的授权核心集合。
+3. **跨分区中断隔离与 MSI 地址/数据字一致性校验**：输入各直通设备的 MSI/MSI-X 地址与数据寄存器快照，校验其地址高 12 位精确等于 `0xFEE` 且 Bit 4（Interrupt Format）为 1，计算出的 IRTE 索引与 `SID` 与该设备真实 BDF 完全匹配，拦截两台不同安全分区设备共享同一 IRTE 索引或向安全监控专用核发送中断的越权配置。
+
+交付头文件、源码、构建配置与单元测试，覆盖合法 Remappable RTE+MSI+IRTE 校验、Compatibility Format 绕过阻断、`SVT=0` 无源验证拦截、外设注入 NMI/SMI/异常向量 `0x0E` 阻断、设备 BDF 与 IRTE `SID` 不匹配以及跨分区共享 IRTE 冲突检测等场景。
