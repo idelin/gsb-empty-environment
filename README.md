@@ -1,1 +1,107 @@
-PostgreSQL 风格多版本堆表采用 32 位无符号事务号（`XID`，保留 `0=Invalid`、`1=Bootstrap`、`2=Frozen`，普通事务从 `3` 循环回绕至 `2^32 - 1` 再回到 `3`！），以模 `2^31` 半圆定义先后序：任意活跃未冻结行一旦滞后当前最新 `next_xid` 超过 `2^31 - 1`，就会瞬间“穿越到未来”导致已提交数据全盘消失（XID Wraparound 灾难）！因此存储引擎必须协同实现四项核心机制：1）**回绕安全比较与 CLOG 事务状态查询**；2）**多事务共享行锁（`MultiXactId`）**：当两个并发事务对同一行加 `FOR SHARE` 锁或外键 `FOR KEY SHARE` 锁时，行头单一 `xmax` 槽放不下多个 XID，必须分配复合 `MultiXactId` 映射至成员列表 `[(xid, lock_mode)]` 并置位 `HEAP_XMAX_IS_MULTI`，并在后续 `UPDATE`/`DELETE` 时区分其中哪些成员只是锁、哪一个成员是真正的删除者；3）**`VACUUM` 与 `VACUUM FREEZE`**：按全局最老活跃快照边界 `OldestXmin` 回收死元组（对 `MultiXact` 须逐成员清理已中止或已提交的非删除锁，仅当全部成员不可见才释放！），并将早于 `FreezeLimit` 的已提交活跃元组 `xmin` 标记为 `Frozen`（永久对全部未来事务可见，不再受 XID 回绕影响！），同时更新页级 **Visibility Map（VM）** 的 `ALL_VISIBLE` 与 `ALL_FROZEN` 双标志位（后续普通 `VACUUM` 跳过 `ALL_VISIBLE` 页、防回绕 `VACUUM` 跳过 `ALL_FROZEN` 页；任何对页的新增/更新/删除必须立刻清除对应 VM 标志位！）；4）**Anti-Wraparound 硬阻断保护**：当 `age(datfrozenxid, next_xid)` 逼近 `2^31 - 1` 硬安全线时，拒绝分配新写事务直到 `VACUUM FREEZE` 推进表的 `relfrozenxid`！为关系型数据库存储引擎交付可嵌入的零外部依赖 C++17 MVCC XID 冻结、VM 与 MultiXact 引擎库（`-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警）。规则：1）严格实现 32 位 XID 模 `2^31` 回绕比较（跳过 `0/1/2` 保留值！）与快照可见性规则；2）实现 `MultiXact` 共享锁升级（单锁升级多锁、加 `FOR UPDATE` 互斥阻塞、成员含删除者 + 共享锁混合状态解析）；3）实现 `VACUUM` / `VACUUM FREEZE` 推进 `relfrozenxid` 与 `ALL_VISIBLE`/`ALL_FROZEN` VM 位图同步及写路径清除；4）实现 `next_xid` 跨 `0xFFFFFFFF -> 3` 回绕全周期测试与防回绕硬阻断拒绝。验收覆盖跨越 `2^32` 边界的 XID 回绕可见性正确、`VACUUM FREEZE` 后老数据跨 30 亿事务仍可见、未冻结触及安全线硬拒新写事务、`MultiXact` 并发共享锁+更新混合解析以及写操作瞬清 VM 标志。
+# MVCC XID / MultiXact / VACUUM Engine
+
+零外部依赖的 C++17 多版本堆表核心库，提供 PostgreSQL 风格的 32 位 XID
+回绕比较、CLOG 事务状态、快照可见性、MultiXact 共享行锁、VACUUM /
+VACUUM FREEZE、Visibility Map 和 Anti-Wraparound 写事务硬阻断。
+
+## 构建与测试
+
+库和测试都使用严格告警编译：
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+```
+
+核心编译参数为 `-std=c++17 -Wall -Wextra -Wconversion -Werror`。产物是静态库
+`libmvcc.a`，CMake 目标为 `mvcc`（别名 `pgmvcc`）。
+
+安装后可直接通过 CMake package 使用：
+
+```cmake
+find_package(mvcc CONFIG REQUIRED)
+target_link_libraries(your_target PRIVATE mvcc::mvcc)
+```
+
+## 快速使用
+
+```cpp
+#include "mvcc/mvcc.hpp"
+
+mvcc::MvccEngine engine;
+
+const mvcc::Xid writer = engine.BeginWriteTransaction();
+const mvcc::TupleId tuple = engine.Insert(writer, "payload");
+engine.Commit(writer);
+
+const mvcc::Snapshot snapshot = engine.GetSnapshot();
+if (engine.IsVisible(mvcc::kInvalidXid, tuple, snapshot)) {
+    // tuple is visible to this snapshot
+}
+
+// Freeze committed old tuples, advance relfrozenxid, and set ALL_VISIBLE |
+// ALL_FROZEN for fully frozen pages.
+engine.VacuumFreeze();
+```
+
+## 核心语义
+
+### XID 与可见性
+
+- 保留值：`0=Invalid`、`1=Bootstrap`、`2=Frozen`；普通事务号从 `3` 开始，
+  `0xFFFFFFFF` 的下一个是 `3`。
+- 普通 XID 的先后使用有符号 32 位模差，即模 `2^31` 半圆比较；保留值按数值序
+  参与比较。恰好相距 `2^31` 的事务号不可可靠排序。
+- 快照由 `xmin`、`xmax` 和活跃 XID 列表组成。Frozen/Bootstrap 永久可见；
+  当前事务可见自己的行；早于 `xmin` 的 XID 再查 CLOG；位于 `xmax` 之后或
+  活跃列表中的 XID 不可见。
+- `Clog` 支持 InProgress、Committed、Aborted、SubCommitted、Frozen 状态查询。
+
+### MultiXact
+
+- 第一次 `FOR SHARE` / `FOR KEY SHARE` 占用行头单一 `xmax`。
+- 第二个兼容锁会分配 `MultiXactId`，置位 `HEAP_XMAX_IS_MULTI`，成员保存为
+  `(xid, lock_mode)`。
+- `FOR UPDATE` 与所有现有活跃锁冲突时返回 `LockOutcome::Blocked`，不等待。
+- `DELETE` / `UPDATE` 可在一个 MultiXact 中同时保存共享锁成员和唯一的
+  `LockMode::Delete` 终结者；`ResolveXmax()` 将 `lockers` 与 `deleter` 分开。
+  `FOR UPDATE` 的互斥阻塞语义不受此解析接口影响。
+- `UPDATE` 会终结旧元组并插入新版本；旧元组上的锁成员会保留在 MultiXact 中。
+- 兼容矩阵遵循行锁模式：KeyShare 仅与 Update 冲突；Share 与
+  NoKeyUpdate/Update 冲突；NoKeyUpdate 与 Share/NoKeyUpdate/Update 冲突；
+  Update 与所有模式冲突。
+
+### VACUUM、Freeze 与 VM
+
+- `Vacuum()` 使用 `OldestXmin` 与 `freeze_min_age` 计算冻结边界，清理已中止
+  插入、已过最老快照的删除/更新版本，并逐成员清理 MultiXact。
+- MultiXact 清理规则：已中止成员删除；已提交/已中止的非删除锁成员删除；
+  进行中成员保留；已提交的删除者保留，直到所有成员完成且删除者早于
+  `OldestXmin`。
+- `VacuumFreeze()` 使用 `next_xid` 作为冻结边界，冻结所有已提交普通 `xmin`
+  为 `Frozen`，并把 `relfrozenxid` 推进到无需再冻结的位置。
+- 普通 `Vacuum` 跳过 `ALL_VISIBLE` 页；`VacuumFreeze` 跳过 `ALL_FROZEN` 页。
+- `MarkAllFrozen` 同时置位 `ALL_VISIBLE | ALL_FROZEN`。
+- `Insert`、`Update`、`Delete` 立即清除受影响页的 VM 标志。
+
+### Anti-Wraparound
+
+- 默认硬安全线为 `2^31 - 1`。当
+  `age(relfrozenxid, next_xid) >= hard_limit - safety_margin` 时，
+  `BeginWriteTransaction()` / `Begin(false)` 抛出 `AntiWraparoundError`。
+- 只读事务仍可开始；推进 `relfrozenxid` 的唯一途径是 VACUUM/FREEZE。
+- `EngineConfig::anti_wraparound` 可配置安全线和预留余量。
+- `AdvanceNextXid(count)` 是测试/仿真钩子，用于快速跨过数十亿事务号或完整
+  `2^32` 回绕，不会创建 CLOG 记录。
+
+## 目录
+
+- `include/mvcc/xid.hpp`：XID 常量、回绕比较、事务号推进。
+- `include/mvcc/clog.hpp`：CLOG 状态查询。
+- `include/mvcc/transaction.hpp`：事务管理、快照。
+- `include/mvcc/multixact.hpp`：锁模式、冲突矩阵、MultiXact 映射。
+- `include/mvcc/heap.hpp`：堆页、行头、锁/写路径、VACUUM、VM。
+- `include/mvcc/engine.hpp`：引擎封装与防回绕策略。
+- `tests/test_main.cpp`：回绕可见性、30 亿事务冻结、硬阻断、MultiXact 混合
+  状态和 VM 写清除验收。
