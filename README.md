@@ -1,0 +1,7 @@
+企业二层交换机与云虚拟网卡安全过滤模块在转发 IPv6 流量时，需要抵御攻击者利用超长 IPv6 扩展头链、微小首片分片（RFC 7112 逃逸）、重叠分片（RFC 5722）或伪造 ICMPv6 邻居发现（NDP）路由通告（Router Advertisement）与邻居通告（NA）实施中间人流量劫持（RA Spoofing / NDP Cache Poisoning）。请在当前仓库中实现一个可嵌入的 C++17 静态库（仅提供头文件与库接口，零第三方依赖，`-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警编译）：
+
+1. **IPv6 基础头与扩展头链及分片逃逸严格检测**：解析 40 字节大端 IPv6 头部（Version=6、Payload Length 与实际长度匹配、Hop Limit、源/目的 128 位地址），按 RFC 8200 顺序追踪扩展头链（Hop-by-Hop `0` 仅允许首位出现一次、Routing `43` 严格拒绝已废弃的 Routing Type 0 `RH0` 放大攻击、Fragment `44`、Destination Options `60`、AH `51`），限制最大扩展头数量防止解析 DoS；在遇到 Fragment 扩展头时严格执行 RFC 6980 与 RFC 7112 防逃逸策略：拒绝原子分片欺骗、拒绝首片（`Fragment Offset == 0`）未完整包含上层传输头/ICMPv6 头的微小分片、拒绝 `M=1` 但载荷长度不是 8 字节倍数的分片，并在分片重组缓存中按 RFC 5722 严格丢弃任何字节区间重叠的分片包。
+2. **ICMPv6 伪头部校验和与 NDP 报文严格解析**：自行实现 RFC 4443 IPv6 伪头部 16 位反码校验和并核验 ICMPv6 报文；对 NDP 核心报文（RS 133、RA 134、NS 135、NA 136、Redirect 137）强制检查 `Hop Limit == 255`（RFC 4861 防远程跳外注入）、`Code == 0`、RA 源地址必须为链路本地地址（`fe80::/10`）；顺序解析所有 NDP Options（`Type`、`Length` 以 8 字节为单位，严格拒绝 `Length == 0` 死循环与截断越界），提取 Source/Target Link-Layer Address（1/2）、Prefix Information（3）与 MTU（5）。
+3. **RA Guard 与端口 MAC/IPv6 绑定安全策略引擎**：输入交换机端口角色（`TRUSTED_ROUTER` vs `UNTRUSTED_HOST`）、授权前缀白名单与端口 `(MAC, IPv6)` 绑定表，判定并阻断：(a) 非信任主机端口发送的任意 RA（134）或 Redirect（137）报文（含试图借扩展头/分片绕过 RA Guard 的报文）；(b) 信任端口 RA 通告了不在白名单内的恶意前缀或异常短生存期劫持；(c) NA（136）报文中的源 MAC、Target Address 或 TLLA 选项与端口绑定表冲突的 NDP 缓存投毒。
+
+交付头文件、源码、构建配置与单元测试，覆盖合法信任端口 RA 与主机 NS/NA、非信任端口伪造 RA 阻断、借 Fragment/RH0 扩展头绕过 RA Guard 的分片逃逸拦截、重叠分片丢弃、Hop Limit != 255 拦截、NDP Option Length=0 死循环阻断及伪头部校验和篡改等场景。
