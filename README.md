@@ -1,0 +1,7 @@
+RISC-V 服务器虚拟化底座在启用 RISC-V IOMMU v1.0 保护 PCIe 直通设备前，需要对其多级设备目录表（DDT）、进程目录表（PDT）、两阶段 Sv39/Sv48x4 地址翻译表与 MSI（Message Signaled Interrupt）页表进行静态安全审计，防止错误配置让直通设备绕过隔离域读写 Hypervisor 内存或向非授权中断文件（IMSIC Guest Interrupt File）注入伪造中断。请在当前仓库中实现一个可嵌入的 C++17 静态库（仅提供头文件与库接口，零第三方依赖，`-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警编译）：
+
+1. **`ddtp` 模式与 1/2/3 级 DDT（Device Directory Table）及 64 字节 Device Context 解析**：解析 `ddtp`（`Bare`/`1LVL`/`2LVL`/`3LVL` 模式，明确拒绝 `Bare` 全透传模式）、遍历各级 8 字节 DDTE（校验 `V` 位、PPN 对齐与保留位全零）直至 64 字节 Extended Device Context（`tc` 转换控制、`iohgatp` 第二阶段页表根与 `GSCID`、`ta` 翻译属性含 `PSCID`、`fsc` 第一阶段页表或 `pdtp` 进程目录表指针、`msiptp`/`msi_addr_mask`/`msi_addr_pattern`）；强制拒绝 `iohgatp.MODE == Bare && fsc.MODE == Bare` 的设备透传配置，校验不同安全域设备不得共享同一 `GSCID`。
+2. **两阶段（First-Stage Sv39/Sv48 + Second-Stage Sv39x4/Sv48x4）及 PDT 嵌套遍历**：当 `tc.PDTV=1` 时沿 `pdtp` 遍历 1–3 级 PDT 并校验 Process Context 合法性；实现完整的 Sv39x4/Sv48x4（注意 G-stage 根页表为 16KB 对齐且含 2048 项）与第一阶段页表嵌套遍历（支持 1GB/2MB 大页与 4KB 页，校验 Leaf PTE 的 `R=0 && W=1` 保留编码、`U=1` 权限要求及保留位为零）；全空间合并所有可达物理地址区间，拦截任意覆盖 Hypervisor 保护区或未授权 MMIO 的映射（含大页跨界与 64 位回绕）。
+3. **MSI 地址匹配与 128 位 MSI PTE 防中断伪造核验**：按 RISC-V IOMMU 规范计算目标 GPA 是否命中 MSI 地址模式（`(gpa >> 12) & ~msi_addr_mask == msi_addr_pattern & ~msi_addr_mask`），提取中断文件索引并解析 128 位 MSI PTE（区分 Basic Translate Mode `M=3` 与 MRIF Mode `M=1`，校验 `V` 位、目标物理中断文件 PPN 落于该设备所属 VM 的授权 IMSIC 区间且保留位为零），阻断直通设备向宿主机或其他 VM 的中断文件注入伪造 MSI。
+
+交付头文件、源码、构建配置与单元测试，覆盖合法 2LVL DDT+Sv39x4+MSI 翻译、Bare 模式透传拦截、G-stage 16KB 根表错位与大页覆盖保护区、跨安全域 `GSCID` 复用、非法 `R=0,W=1` PTE 以及 MSI PTE 越权指向宿主机中断文件等攻防场景。
