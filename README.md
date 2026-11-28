@@ -5,3 +5,45 @@
 3. **`IssuingDistributionPoint`（IDP）范围匹配与防分片漏检**：校验每个待查证书的 `CRLDistributionPoints` 与 CRL 的 `IDP` 一致性（包括 `onlyContainsUserCerts`/`onlyContainsCACerts`/`onlyContainsAttributeCerts`、`indirectCRL` 拒绝未授权间接签发者以及 `onlySomeReasons` 必须覆盖全部要求检查的吊销原因集合，防止仅检查 `affiliationChanged` 分片 CRL 漏掉 `keyCompromise` 吊销）。
 
 交付 Go 包源码与 `go test` 单元测试（测试中动态生成 CA/叶证书与完整 DER Base/Delta CRL），覆盖合法 Base+Delta 合并与 `certificateHold -> removeFromCRL` 恢复、永久吊销证书非法 `removeFromCRL` 拦截、`Base.cRLNumber < Delta.baseCRLNumber` 失配拒绝、过期冻结 CRL 拦截、IDP `onlyContainsCACerts` 误用于叶证书拒绝以及 `onlySomeReasons` 覆盖不全拦截等场景。
+
+## 实现：`crlmerge` 包
+
+零外部依赖（仅 Go 标准库），核心 CRL 扩展解析与合并决策全部基于
+`encoding/asn1` 自行实现；`crypto/x509` 只用于读取签发者公钥/SKI/KeyUsage
+以及描述待查证书，验签使用 `crypto/rsa`、`crypto/ecdsa`。
+
+### 文件结构
+
+- `crlmerge/doc.go`：包文档与安全特性说明。
+- `crlmerge/types.go`：OID、哨兵错误、ReasonCode/ReasonSet、IDP/AKI/CRL 等
+  公开类型与 ASN.1 线格式结构。
+- `crlmerge/parse.go`：严格 DER 解析、扩展解码、签名验证与新鲜度核验
+  （`ParseCRL`、`CRL.Verify`）。
+- `crlmerge/merge.go`：RFC 5280 5.2.4 Base+Delta 合并与
+  `removeFromCRL` 安全语义（`Merge`、`VerifyAndMerge`）。
+- `crlmerge/scope.go`：证书 `cRLDistributionPoints` 解析与 IDP 范围匹配
+  （`CheckScope`、`CheckCertificate`）。
+- `*_test.go`：动态生成 EC/RSA CA、叶证书与完整 DER Base/Delta CRL 的
+  50+ 个单元测试，含与 `x509.CreateRevocationList` 的互操作测试。
+
+### 典型用法
+
+```go
+merged, err := crlmerge.VerifyAndMerge(baseDER, deltaDER, issuerCert, time.Now())
+if err != nil {
+    // 用 errors.Is 分类：ErrExpiredCRL / ErrBaseNumberMismatch /
+    // ErrInvalidSignature / ErrIDPMismatch ...
+}
+for _, v := range merged.Violations {
+    // 非法 removeFromCRL 已被拦截，证书仍保持吊销
+    _ = v
+}
+status, err := merged.CheckCertificate(leafCert)
+// status.State: StateGood / StateHold / StateRevoked
+```
+
+### 运行测试
+
+```
+go test -race -count=1 ./...
+```
