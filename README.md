@@ -1,0 +1,7 @@
+数字取证与恶意磁盘镜像分析引擎需要在用户态直接解析原始 NTFS 分区镜像，识别攻击者构造的恶意 MFT（Master File Table）记录、畸形 Fixup 更新序列、带符号整数溢出的非驻留属性 Data Runs（Runlist）以及利用 Alternate Data Streams（ADS）或孤立父目录环路隐藏的恶意载荷。请在当前仓库中实现一个可嵌入的 C++17 静态库（仅提供头文件与库接口，零第三方依赖，`-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警编译）：
+
+1. **NTFS Boot Sector（VBR）与 MFT 定位校验**：解析偏移 0 的 512 字节引导扇区（`OEM ID == "NTFS    "`、`BytesPerSector` 512–4096 的 2 的幂次、`SectorsPerCluster`、`TotalSectors`、`MftCluster`、`MftMirrCluster`、有符号编码的 `ClustersPerFileRecordSegment` 精确换算 MFT 记录字节长度），校验卷总大小不越界、MFT 起始偏移合法且不超出镜像边界。
+2. **MFT 记录头、Fixup Array（USA）恢复与属性列表遍历**：逐条解析 MFT 记录（魔数 `FILE`、`UpdateSequenceOffset`/`UpdateSequenceSize`、`FirstAttributeOffset`、`BytesInUse`、`BytesAllocated`），严格校验 Fixup 数组越界及每个 512 字节扇区末尾 2 字节与 USN 签名的一致性（不一致即报扇区损坏/篡改）；在恢复原始扇区尾字节后顺序遍历属性链直至 `0xFFFFFFFF` 结束符，拒绝属性长度小于最小头长、未按 8 字节对齐、超出 `BytesInUse` 或形成无限循环的恶意属性头。
+3. **Data Runs（Runlist）有符号变长偏移解码与 ADS/环路安全审计**：对非驻留 `$DATA`（`0x80`）属性实现完整的 Runlist 解码（高 4 位为有符号相对 LCN 偏移字节数、低 4 位为无符号簇长字节数，正确处理二进制补码符号扩展与稀疏 Run），严格拦截：(a) 相对偏移累加导致负 LCN 或超出 `TotalSectors` 的越界簇引用；(b) Runlist 长度超过 8 字节字段或 64 位整数溢出；(c) 两个不同文件（或同一文件的多个流）的非驻留簇区间互相交叉重叠（Cross-linked Clusters 藏毒）；(d) 从 `$FILE_NAME`（`0x30`）重建目录父子关系时存在目录环路，以及任意文件附带命名 Alternate Data Stream（`NameLength > 0` 的 `$DATA` 属性，如 `Zone.Identifier` 之外的隐藏可执行载荷）并输出精确流名与簇范围。
+
+交付头文件、实现、构建配置与单元测试，覆盖合法 NTFS 镜像与驻留/非驻留文件解析、Fixup USN 失配篡改、Runlist 负偏移回绕与超大簇长溢出、跨文件交叉簇重叠、MFT 父引用环路以及命名 ADS 隐藏流检测等攻防用例。
