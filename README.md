@@ -5,3 +5,31 @@ macOS 二进制恶意代码静态分析与安全准入引擎在反汇编 Mach-O 
 3. **`LC_DATA_IN_CODE` 区间防重叠与隐藏代码缝隙检测**：解析 `LC_DATA_IN_CODE` 中每条 8 字节 `data_in_code_entry`（`offset`、`length`、`kind ∈ {1..5}`），校验所有数据岛区间落于 `__TEXT` 内、互不重叠、不覆盖任意 `LC_FUNCTION_STARTS` 声明的函数入口（拦截恶意将真实函数伪装成 `DICE_KIND_DATA` 逃避反汇编的混淆攻击），并扫描 `__TEXT` 内未被任何函数与合法填充覆盖的异常非零/非 NOP 超大隐藏缝隙。
 
 交付头文件、源码、构建配置与单元测试，覆盖合法 ARM64/x86-64 Mach-O 全量验证、超长 ULEB128 溢出与累加回绕、函数入口指向 `__DATA` 或 ARM64 非 4 字节对齐、`LC_DATA_IN_CODE` 恶意遮蔽函数入口以及 `cryptid != 0` 未解密告警等场景。
+
+---
+
+## 实现概览
+
+本仓库已实现上述可嵌入 C++17 静态库，零第三方依赖，并以
+`-std=c++17 -Wall -Wextra -Wconversion -Werror`（额外加 `-pedantic` 验证）零告警编译。
+
+目录结构：
+
+- `include/macho_audit/macho_audit.h`：公共接口（`audit` / `audit_file`、
+  `Report`、`Finding`、`Options` 及解析后的段/节/函数/数据岛结构）。
+- `src/macho_audit.cpp`：审计实现，包含边界安全的小端读取器、严格
+  ULEB128 解码器、段/节交叉校验、`LC_MAIN`/加密/函数表/数据岛审计与隐藏缝隙扫描。
+- `tests/`：零依赖的内存 Mach-O 构造器与 28 个单元测试（含全部攻击场景）。
+- `docs/usage.md`：接口说明、检测项与 finding code 清单。
+- `CMakeLists.txt`：静态库 `macho_audit` 与 `macho_audit_tests` 目标，注册 CTest。
+
+构建与测试：
+
+```sh
+cmake -S . -B build
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
+
+在 `xcrun` 不可用的受限环境中，CMake 会自动改用
+`/Library/Developer/CommandLineTools/usr/bin/ar` 完成静态库归档。
