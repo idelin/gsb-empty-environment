@@ -1,1 +1,88 @@
-Kubernetes HorizontalPodAutoscaler（HPA v2）在高抖动业务流量下同时整合多类指标（Resource/Pods/External）、容忍死区（Tolerance，默认 0.1）、独立扩缩容稳定窗口（`scaleUp.stabilizationWindowSeconds` 默认 0s，`scaleDown.stabilizationWindowSeconds` 默认 300s）与多速率策略（`Pods` 绝对值与 `Percent` 百分比，配合 `selectPolicy: Max/Min/Disabled`）。控制面实现极易在四处产生剧烈抖动或违反规范：1）指标缺失与未就绪 Pod 过滤（Pod Readiness & Initialization Period）：计算扩容需求时，处于 `Ready=False` 或尚在 `initialReadinessDelay`/`cpuInitializationPeriod` 内且指标拉低平均值的 Pod 必须按 Kubernetes 规范区别计入或忽略（扩容时忽略未就绪 Pod 的零读数避免拉高需求误扩，缩容时计入未就绪 Pod 避免误缩！）；2）多指标最大副本仲裁：每个指标独立算出目标副本数（先判 `|ratio - 1.0| <= tolerance` 落入死区则维持当前副本），最终原始推荐值取所有指标中的**最大值**；3）稳定窗口平滑：扩容稳定窗口内取历史原始推荐值的**最大值**（或按 Kubernetes `stabilizeRecommendation` 扩容取最小推荐防瞬时毛刺、缩容取最大推荐防过早缩容！严格按 Kubernetes HPA v2 语义：缩容窗口内取最近 `scaleDown.stabilizationWindowSeconds` 中的最大推荐值，扩容窗口内取最近 `scaleUp.stabilizationWindowSeconds` 中的最小推荐值）；4）速率上限滑动窗口：对历史实际扩缩容事件按各 Policy 的 `periodSeconds` 计算已变更量，结合 `selectPolicy`（`Max`/`Min`/`Disabled`）钳制本周期允许的新副本数，最后裁剪到 `[minReplicas, maxReplicas]`。为容器编排控制器交付可导入的零外部依赖 Go HPA v2 扩缩容决策引擎包。规则：1）实现多指标计算（Resource 利用率/均值、Pods 均值、External 绝对值/均值）、0.1 容忍死区与未就绪/初始化中 Pod 的不对称扩缩容过滤；2）实现严格 Kubernetes HPA v2 扩缩容稳定窗口历史队列与过期裁剪；3）实现多速率 Policy（`Pods` 与 `Percent` 向上取整语义、`Max`/`Min`/`Disabled` 选择器）及历史变更滑动窗口钳制；4）提供确定性虚拟时钟测试，覆盖死区防抖、未就绪 Pod 扩缩容不对称语义、稳定窗口平滑、`Disabled` 禁止缩容及多 Policy `Min`/`Max` 速率限制。
+# HPA v2 Decision Engine
+
+`prescreen.local/ps-dabe5f657a` is a dependency-free Go package that implements
+the decision portion of the Kubernetes HorizontalPodAutoscaler v2 controller.
+It accepts a current replica count, pod readiness and metric samples, and returns
+a deterministic desired replica count.
+
+Implemented behavior:
+
+- Resource utilization and average-value metrics, Pods average-value metrics,
+  and External absolute/average metrics.
+- Per-metric tolerance gating with the Kubernetes default of `0.1`.
+- Readiness-aware per-pod filtering. On scale-up, unready, initializing, stale,
+  and missing pod samples are treated conservatively as zero; on scale-down,
+  those pods are retained at no less than their target load.
+- Maximum arbitration across all metric recommendations.
+- Independent scale-up and scale-down stabilization windows. Scale-up uses the
+  minimum recent raw recommendation; scale-down uses the maximum.
+- `Pods` and `Percent` rate policies with upward rounding, per-policy sliding
+  `periodSeconds` windows, and `Max`, `Min`, or `Disabled` selection.
+- Final clamping to `[minReplicas, maxReplicas]`.
+- A deterministic `ManualClock`/`VirtualClock` for controller tests.
+
+## Usage
+
+```go
+package main
+
+import (
+	"fmt"
+	"time"
+
+	hpa "prescreen.local/ps-dabe5f657a"
+)
+
+func main() {
+	clock := hpa.NewVirtualClock(time.Unix(1_800_000_000, 0))
+	engine, err := hpa.NewEngine(hpa.Config{
+		MinReplicas: 2,
+		MaxReplicas: 20,
+		ScaleDown: hpa.ScalingRules{
+			StabilizationWindowSeconds: hpa.Seconds(300),
+			Policies: []hpa.ScalingPolicy{
+				{Type: hpa.PodsPolicy, Value: 2, PeriodSeconds: 60},
+				{Type: hpa.PercentPolicy, Value: 50, PeriodSeconds: 60},
+			},
+			SelectPolicy: hpa.SelectMin,
+		},
+	}, hpa.WithClock(clock))
+	if err != nil {
+		panic(err)
+	}
+
+	decision, err := engine.Reconcile(hpa.Input{
+		CurrentReplicas: 1,
+		Pods: []hpa.PodState{
+			{
+				Name:      "api-a",
+				Phase:     hpa.PhaseRunning,
+				Ready:     true,
+				StartTime: clock.Now().Add(-time.Hour),
+				Usage:     map[string]float64{"cpu": 60},
+				Requests:  map[string]float64{"cpu": 100},
+			},
+		},
+		Metrics: []hpa.MetricReading{{
+			Spec: hpa.ResourceUtilization("cpu", 50),
+		}},
+	})
+	if err != nil {
+		panic(err)
+	}
+
+	fmt.Println(decision.DesiredReplicas)
+}
+```
+
+`Input.Now` can be supplied per call instead of using a clock. Metric and policy
+helpers (`CalculateMetricReplicas`, `ApplyScalingPolicies`, and
+`LimitReplicas`) are exported for focused tests.
+
+## Verification
+
+```sh
+go test ./...
+go test -race ./...
+go vet ./...
+```
