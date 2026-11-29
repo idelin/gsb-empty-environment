@@ -1,1 +1,103 @@
-运营商骨干网广泛采用 IS-IS（ISO 10589 / RFC 1195 / RFC 5302）作为底层 IGP，支持 Level-1 与 Level-2 双层独立 LSDB、多宿主 L1/L2 边界路由器的 `ATT`（Attached）位通告及防环路由渗透（Route Leaking，通过 `Up/Down` 位区分从 L2 渗透进 L1 的前缀，防止另一台 L1/L2 路由器把带 `Down` 位的前缀再次回灌到 L2 形成路由环路！）。此外，IS-IS 依赖点到点与广播网上的 CSNP（完整序列号报文）与 PSNP（部分序列号报文）同步 LSDB，并在收到 `Remaining Lifetime == 0` 的 Purge LSP 或发现本机源发 LSP 序列号落后时，必须执行严格的泛洪、重新生成（序列号+1）与 Fletcher-16 校验和验证。为骨干网控制面交付可导入的零外部依赖 Go IS-IS L1/L2 LSDB 同步与路由渗透计算包。规则：1）实现 IS-IS LSP 核心字段（`LSP-ID = SystemID.Pseudonode-Fragment`、`SeqNum`、`RemainingLifetime`、ISO Fletcher-16 校验和）与 L1/L2 双库管理；2）实现 CSNP/PSNP 差异比对与泛洪状态机：对比远端 SNP 与本地 LSDB，精确生成需要向对端发送的更新 LSP 列表与需要向对端请求的 PSNP 列表，并正确处理本机源发 LSP 被他机篡改/Purge 时的自我修复（以更高序列号重发）；3）实现 L1/L2 路由计算与 RFC 5302 路由渗透防环：L1 路由器优先使用区域内路由，无精确匹配时选最近置 `ATT` 位的 L1/L2 出口；L1/L2 边界路由器把 L2 前缀渗透入 L1 时强制置 `Up/Down=1`（Down），且向 L2 汇总 L1 路由时**绝不回灌任何带 `Up/Down=1` 的前缀**；4）提供单元测试覆盖 Fletcher-16 校验、CSNP/PSNP 双向补齐、Purge 自愈、双 L1/L2 边界路由渗透防环与最近 `ATT` 出口选择。
+# IS-IS L1/L2 LSDB Synchronization and Leak-Safe Routing
+
+`isis` is a zero-dependency Go package for IS-IS backbone control-plane
+simulation and integration.  It models the parts of ISO 10589 / RFC 1195 /
+RFC 5302 needed to synchronize independent Level-1 and Level-2 databases,
+recover locally originated LSPs, and compute loop-safe leaked routes.
+
+Import path:
+
+```go
+import isis "prescreen.local/ps-ce1285da83"
+import "net/netip"
+```
+
+## What Is Included
+
+- Six-octet `SystemID`, canonical `LSPID` (`SystemID.Pseudonode-Fragment`),
+  sequence numbers, remaining lifetime, Attached/Overload flags, IPv4/IPv6
+  prefix TLVs, and adjacency TLVs.
+- ISO 8473 Fletcher-16 check-byte generation and strict LSP validation.  The
+  checksum covers everything from the LSP-ID onward, but not
+  `RemainingLifetime`, so aging does not require re-signing.
+- Independent `LSDB` instances for `Level1` and `Level2`, grouped by
+  `DualLSDB`, with strict sequence-number ordering and purge tombstones.
+- CSNP/PSNP comparison that returns the exact LSPs to flood and the exact SNP
+  entries to request.  A CSNP is treated as complete; a PSNP is partial and
+  may also act as an explicit request for equal-sequence LSPs.
+- Local-origin self-healing: a tampered or purged local LSP is restored from
+  trusted local content at `max(local, received)+1`.
+- SPF route computation with nearest-`ATT` fallback for L1-only routers.
+- RFC 5302 leak policy: L2-to-L1 prefixes are installed with `UpDown=true`;
+  `SummarizeL1ToL2` and the L2 RIB construction unconditionally drop every
+  `Up/Down=1` route.
+
+## Synchronization
+
+```go
+localID := isis.MustParseSystemID("0000.0000.0001")
+dual := isis.NewDualLSDB()
+sync := isis.NewSynchronizer(localID, dual.L1, dual.L2)
+
+lsp, err := sync.Originate(isis.Level1, isis.LSP{
+    LSPID: isis.MustParseLSPID("0000.0000.0001.00-00"),
+    Prefixes: []isis.Prefix{{
+        Prefix: netip.MustParsePrefix("192.0.2.0/24"),
+        Metric: 10,
+    }},
+})
+if err != nil {
+    return err
+}
+
+csnp, _ := sync.BuildCSNP(isis.Level1)
+result, err := peer.ReceiveCSNP(csnp)
+if err != nil {
+    return err
+}
+for _, update := range result.Updates {
+    // Flood update to peer.
+}
+if len(result.Requests) > 0 {
+    // Ask peer for these entries with a PSNP.
+    psnp := result.RequestPSNP(isis.Level1)
+    _ = psnp
+}
+```
+
+`ReceivePSNP` returns local LSP updates for entries the peer is missing,
+including equal-sequence explicit requests.  `LSPsForPSNP` is a convenience for
+fulfilling a request list directly.
+
+## Routing
+
+```go
+table := isis.ComputeRoutes(localID, dual.L1, dual.L2)
+route, ok := table.Lookup(netip.MustParseAddr("203.0.113.7"))
+if ok && route.Default {
+    // No prefix matched; this is the nearest ATT L1/L2 exit.
+}
+```
+
+For an L1-only database, `RouteTable.Default` is the nearest reachable LSP with
+the Attached bit.  An exact/longer-prefix intra-area route always takes
+precedence over that fallback.  For a dual-level router, L2 prefixes appear in
+the L1 RIB with `Route.UpDown == true`; `Route.SourceLevel` records L2.  The L2
+RIB never contains a Down route.
+
+The wire encoding in `LSP.MarshalBinary` is a deterministic package-local
+encoding, not a complete ISO packet-header codec.  The LSP-ID, sequence,
+lifetime, Fletcher-16 behavior, and route-leaking semantics are the stable
+interoperability surface.
+
+## Verification
+
+```sh
+go test -race ./...
+go vet ./...
+```
+
+The test suite covers checksum vectors and tamper rejection, LSP round trips,
+CSNP/PSNP two-way fill, purge/tamper self-healing, nearest-ATT selection,
+intra-area preference over leaked routes, and the two-boundary RFC 5302
+Down-bit loop barrier.
