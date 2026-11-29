@@ -1,1 +1,102 @@
-OpenTelemetry（OTel）Native Exponential Histogram 用固定极少桶数（如 `maxSize=160`）即可在全浮点动态范围内提供任意可配置相对误差精度（由整数 `scale` 控制，底数 `base = 2^(2^(-scale))`），彻底告别传统静态边界直方图。但其规范包含四处极其精细的浮点与整数边界：1）精确 IEEE-754 分桶索引映射：当 `scale <= 0` 时直接通过 `math.Float64bits(v)` 提取 11 位指数位与 52 位尾数位按 `((exp - 1023) >> (-scale))` 精确求桶号（注意精确 2 的幂次边界如 `1.0`/`2.0`/`4.0` 归属前一个桶 `(index - 1)`，因桶区间为左开右闭 `(lower, upper]`！还要正确处理次正规数 Subnormal 的规格化移位！）；当 `scale > 0` 时用 `math.Log(v) * scaleFactor` 并做边界双检防浮点舍入误差把恰好等于边界的值分错桶；2）正/负/零三区独立计数与 `zeroThreshold` 死区：值落在 `[-zeroThreshold, +zeroThreshold]` 计入 `ZeroCount`，负数取绝对值进独立 `NegativeBuckets`，`NaN`/`±Inf` 按规范忽略或计错不污染桶；3）自适应自动降阶（Scale Downsampling）：每侧桶以环形数组动态增长，一旦新样本导致 `maxIndex - minIndex + 1 > maxSize`，必须自动降低 `scale`（每降 1 阶将相邻 2 个桶 `2k` 与 `2k+1` 合并为一个新桶 `k`），连续降阶直到跨度 `<= maxSize` 且总样本数严格守恒！4）跨主机/跨批次异阶归约（Merge）：合并两个不同 `scale` 或不同 `offset` 的指数直方图时，先将高 `scale` 一方降阶至 `min(scaleA, scaleB)`，再视合并后总跨度继续降阶至 `<= maxSize` 并精准对齐偏移叠加计数，同时支持分位数（P50/P95/P99）精确插值估算。为可观测性聚合后端交付可导入的零外部依赖 Go OpenTelemetry 指数直方图引擎包。规则：1）实现符合 OTel 规范的正/负/零三区指数直方图（含 `scale <= 0` IEEE-754 位提取与次正规数处理、`scale > 0` 左开右闭边界防舍入漂移检验）；2）实现环形动态桶增长与跨度超 `maxSize` 时的自动多级降阶合并（严格保证 `count` 与 `sum`/`min`/`max` 守恒）；3）实现异阶/异偏移多直方图精确归约合并及任意分位数查询；4）提供单元测试覆盖精确 2 的幂次左开右闭边界、次正规数、跨 10 个数量级样本触发多级降阶守恒、正负数混合及异阶合并分位数精度。
+# Go OpenTelemetry Native Exponential Histogram
+
+零外部依赖的 OpenTelemetry 原生指数直方图 Go 引擎。固定 `MaxSize`（默认
+160）即可覆盖完整 `float64` 动态范围，并通过 `scale` 控制相对精度：
+
+```text
+base = 2^(2^-scale)
+bucket i = (base^i, base^(i+1)]
+```
+
+## 特性
+
+- `scale <= 0` 直接从 IEEE-754 指数与尾数求桶号，正确处理次正规数。
+- `scale > 0` 使用对数映射，并对上下边界做双检，防止浮点舍入漂移。
+- 精确 2 的幂次落在桶边界时归入前一个桶，符合左开右闭区间。
+- 正数、负数、零三区独立计数；`ZeroThreshold` 为闭区间死区。
+- 每侧环形桶按需增长；跨度超限时自动多级降阶，严格保持
+  `count`、`sum`、`min`、`max` 不变。
+- 支持不同 `scale`、`offset`、`ZeroThreshold` 的直方图归约合并。
+- 支持 `Quantile`、`Percentile`、`P50`、`P95`、`P99` 对数空间插值。
+- 支持 `Snapshot` / `FromSnapshot` 跨进程、跨批次传输。
+
+## 快速使用
+
+```go
+package main
+
+import (
+	"fmt"
+
+	exponentialhistogram "prescreen.local/ps-a09a115b01"
+)
+
+func main() {
+	histogram, err := exponentialhistogram.New(
+		exponentialhistogram.WithMaxSize(160),
+		exponentialhistogram.WithMaxScale(20),
+		exponentialhistogram.WithZeroThreshold(1e-9),
+	)
+	if err != nil {
+		panic(err)
+	}
+
+	for _, value := range []float64{0.0001, 1, 10, 1000} {
+		if err := histogram.Record(value); err != nil {
+			panic(err)
+		}
+	}
+
+	p50, _ := histogram.P50()
+	p95, _ := histogram.P95()
+	p99, _ := histogram.P99()
+	fmt.Println(histogram.Scale(), histogram.Count(), p50, p95, p99)
+	fmt.Printf("positive=%+v\n", histogram.PositiveBuckets())
+}
+```
+
+`Record` 遇到 `NaN` 或 `±Inf` 返回 `ErrNonFinite`，且不会改变任何计数、
+桶或统计值。
+
+## 跨批次异阶合并
+
+```go
+remote, err := exponentialhistogram.FromSnapshot(
+	exponentialhistogram.Snapshot{
+		Scale:         3,
+		ZeroThreshold: 0,
+		Positive: exponentialhistogram.Buckets{
+			Offset: -2,
+			Counts: []uint64{1, 4, 9},
+		},
+		Count:     14,
+		Sum:       123.4,
+		Min:       0.2,
+		Max:       8.1,
+		HasMinMax: true,
+	},
+	exponentialhistogram.DefaultConfig(),
+)
+if err != nil {
+	panic(err)
+}
+
+if err := histogram.Merge(remote); err != nil {
+	panic(err)
+}
+```
+
+合并时先将输入归约到较低 `scale`，对齐桶偏移，再按合并后的跨度继续降阶
+直到两侧均不超过 `MaxSize`。不同零阈值取较大者，完整落入新零区的旧桶
+会计入 `ZeroCount`。
+
+## 开发验证
+
+```bash
+go test ./...
+go vet ./...
+```
+
+测试覆盖所有可表示 2 的幂次边界、边界左右相邻浮点值、次正规数、
+跨 10 个数量级的多级降阶、正负零混合、全 `float64` 动态范围、快照往返，
+以及异阶/异偏移合并后的 P50/P95/P99 精度与计数守恒。
