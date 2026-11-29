@@ -1,0 +1,7 @@
+嵌入式网关安全启动（Verified Boot）发布流水线在签发 U-Boot FIT（Flattened Image Tree，基于大端 FDT 设备树二进制格式）内核/设备树复合镜像前，需要对其 FDT 结构块、镜像哈希子节点与配置签名覆盖范围执行底层防旁路审计，阻断攻击者利用同名兄弟节点混淆（如重复 `/images/kernel` 或 `/configurations/conf-1`）、同节点重复属性覆盖（如双 `data`/`algo` 属性）、节点名路径字符走私，或构造仅签名部分子节点的残缺 `hashed-nodes` 列表来绕过 U-Boot 签名校验加载恶意内核或 Ramdisk。请在当前仓库中实现一个可嵌入的 C++17 静态库（仅提供头文件与库接口，零第三方依赖，自行实现 SHA-256，`-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警编译）：
+
+1. **大端 FDT 40 字节头部与三区物理防重叠核验**：校验魔数 `0xD00DFEED`、`totalsize <= image_size`、`version == 17`、`last_comp_version <= 16`、`off_dt_struct`（4 字节对齐）、`off_dt_strings`、`off_mem_rsvmap`（8 字节对齐）以及 `size_dt_struct`/`size_dt_strings`；强制校验保留内存表、结构块与字符串块三者均严格落于 `[40, totalsize)` 内且两两物理区间互不重叠，结构块以 `FDT_END (9)` 正确终止。
+2. **FDT 结构令牌严格解析与同名节点/属性混淆阻断**：顺序解析 `FDT_BEGIN_NODE (1)`、`FDT_END_NODE (2)`、`FDT_PROP (3)`、`FDT_NOP (4)` 与 `FDT_END (9)`，强制嵌套深度上限（如 32）与开闭标签严格配对，校验每条属性的 `nameoff` 指向 `dt_strings` 内以 `\0` 终止的合法属性名且 `len` 不越出结构块；在同一父节点下严格拦截任何重复兄弟节点名、同一节点内任何重复属性名，以及节点名中夹带 `/` 路径分隔符或非法控制字符的树路径混淆攻击。
+3. **FIT `/images` 哈希校验与 `/configurations` 签名覆盖完整性审计**：遍历 `/images` 下所有镜像子节点，校验每项具备合法内嵌 `data`（或无重叠、不越界的外部 `data-offset`/`data-size`）及至少一个 `hash-*` 子节点，按 `algo`（支持 `sha256`）对实际镜像字节重算摘要并与 `value` 精确比对；遍历 `/configurations` 下所有配置节点，核验其引用的 `kernel`/`ramdisk`/`fdt` 均在 `/images` 中真实存在，且其 `signature-*` 子节点的 `hashed-nodes` 列表完整覆盖根节点 `/`、当前配置节点本身以及该配置引用的**全部**镜像节点及其 `hash-*` 子节点，阻断未受签名保护的镜像或 Ramdisk 注入旁路。
+
+交付头文件、源码、构建配置与单元测试，覆盖合法 U-Boot FIT（含多镜像 SHA-256 与完整配置签名覆盖）通过、FDT 节区重叠、同名兄弟节点混淆、同节点重复 `data` 属性覆盖、镜像 SHA-256 摘要篡改以及 `hashed-nodes` 漏覆盖 `ramdisk` 导致的签名旁路等攻防场景。
