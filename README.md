@@ -1,7 +1,69 @@
-Android 应用市场安全审核引擎与移动威胁检测平台在解析 APK 内的二进制 `AndroidManifest.xml`（AXML）前，需要对其 `ResChunk_header` 分块树、`RES_STRING_POOL_TYPE` 字符串池、XML 标签嵌套栈及清单安全属性执行静态安全审计，阻断攻击者构造 `headerSize`/`size` 回绕或嵌套截断触发解析器越界读、通过 `rawValue` 与 `typedValue` 冲突或重复属性/伪造资源 ID 遮蔽 `android:debuggable`/`android:exported` 与敏感 `<uses-permission>` 声明，从而绕过静态安全审查（Manifest 视图分歧攻击）。请在当前仓库中实现一个可嵌入的 C++17 静态库（仅提供头文件与库接口，零第三方依赖，`-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警编译）：
+# AXML Manifest Audit
 
-1. **`ResChunk_header` 树边界防回绕与 `RES_STRING_POOL_TYPE` 字符串池越界核验**：校验顶层 `RES_XML_TYPE (0x0003)` 的 `headerSize == 8` 且 `size == input.size()`（拒绝尾随隐藏字节 Overlay）；顺序遍历全部子 Chunk，强制 `headerSize >= 8`、`size >= headerSize`、4 字节对齐、无 32/64 位加法回绕且精确消费至父 Chunk 末尾；解析 `RES_STRING_POOL_TYPE (0x0001)`（`stringCount`、`styleCount`、`flags`、`stringsStart`、`stylesStart`），校验偏移表无溢出并落于 `[headerSize, stringsStart)` 内；依据 `UTF8_FLAG (1 << 8)` 精确解码每一条 UTF-8（1/2 字节字符长与字节长前缀 + NUL）或 UTF-16LE（1/2 单元长度前缀 + NUL）字符串，严格拦截越界读、缺失 NUL 终止符、非法截断及越界的 Style Span 列表。
-2. **`RES_XML_RESOURCE_MAP_TYPE` 与 XML 命名空间/元素嵌套栈一致性审计**：校验可选 `RES_XML_RESOURCE_MAP_TYPE (0x0180)` 长度为 4 字节倍数且条目数 `<= stringCount`；解析全部 `START_NAMESPACE (0x0100)`、`END_NAMESPACE (0x0101)`、`START_ELEMENT (0x0102)`、`END_ELEMENT (0x0103)` 与 `CDATA (0x0104)` 块，强制 `headerSize == 16`，对 `START_ELEMENT` 核验 `attributeSize == 20`、`attributeStart + attributeCount * 20` 无溢出且严格落于块体范围内、`idIndex`/`classIndex`/`styleIndex <= attributeCount` 以及所有字符串索引合法（`< stringCount` 或 `0xFFFFFFFF` 空索引）；维护元素与命名空间栈，阻断 `END_ELEMENT` 名称/命名空间失配、栈下溢、未闭合元素，以及根节点闭合后继续出现隐藏 XML 节点的多根走私结构。
-3. **Manifest 权限与安全标志属性遮蔽（View-Confusion）检测**：针对 `AndroidManifest.xml` 语义执行攻防审计：拦截同一元素上出现重复属性名或重复 Android 框架资源 ID（阻断安全扫描器读首项、系统读末项的属性遮蔽）；核验每个属性的 `rawValue` 字符串与 `Res_value`（`typedValue.dataType`/`data`）的一致性——例如 `android:debuggable (0x0101000F)`、`android:exported (0x01010010)`、`android:allowBackup (0x01010280)` 若 `rawValue` 写为 `"false"` 而 `TYPE_INT_BOOLEAN (0x12)` 实际值为非零 `true` 时直接报 `ATTRIBUTE_VALUE_CONFLICT`；检测资源 ID 与字符串名映射欺骗（如字符串池中属性名为无害自定义名，但对应 `RES_XML_RESOURCE_MAP` 条目却绑定 `0x01010003` `name` 或 `0x0101000F` `debuggable`）；拦截置于 `<manifest>` 根外或夹带在 Chunk 扩展头非零填充区内的隐藏 `<uses-permission>` 声明。
+零第三方依赖的 C++17 静态库，用于在 APK 解包或应用市场审核流水线中，
+对二进制 `AndroidManifest.xml`（Android Binary XML / AXML）执行结构边界和
+Manifest 语义安全审计。库本身不依赖 Android SDK，也不会把输入字节强转为
+未对齐的 C 结构体。
 
-交付头文件、源码、构建配置与单元测试，覆盖合法 UTF-8/UTF-16LE `AndroidManifest.xml` AXML 全量通过、Chunk `size` 回绕与截断、字符串池偏移越界与缺失 NUL、未闭合标签与根闭合后隐藏节点、同元素重复 `android:exported` 属性、`rawValue="false"` 与布尔 `typedValue=true` 冲突，以及资源 ID 绑定欺骗遮蔽 `android:debuggable` 等攻防场景。
+## 审计范围
+
+- 顶层必须是 `RES_XML_TYPE (0x0003)`，`headerSize == 8`，
+  `size == input.size()`，拒绝尾随 Overlay 字节。
+- 所有子 Chunk 必须 4 字节对齐，满足 `headerSize >= 8`、
+  `size >= headerSize`，并通过安全加/乘法检查精确消费父 Chunk。
+- `RES_STRING_POOL_TYPE` 的字符串/样式偏移表、UTF-8（1/2 字节双长度前缀）
+  和 UTF-16LE（1/2 单元长度前缀）字符串、NUL 终止符及 Style Span 列表全部
+  做边界检查。
+- `RES_XML_RESOURCE_MAP_TYPE` 条目数不得超过字符串数，资源 ID 与字符串名
+  的框架属性绑定必须一致。
+- XML 命名空间和元素使用显式栈校验；拒绝栈下溢、名称/命名空间失配、
+  未闭合标签以及根节点闭合后的多根隐藏节点。
+- `START_ELEMENT` 的 `headerSize` 必须为 16，`attributeSize` 必须为 20；
+  属性表、`idIndex`/`classIndex`/`styleIndex` 和全部字符串索引均严格校验。
+- 同一元素上的重复属性名、重复资源 ID、`rawValue`/`Res_value` 冲突、
+  `android:debuggable`、`android:exported`、`android:allowBackup` 的
+  布尔视图分歧均报告为错误。
+- `<uses-permission>` 只允许作为 `<manifest>` 的直接子节点；在 XML 节点
+  扩展头、属性表间隙或块尾非零填充区夹带的数据会被拒绝。
+
+## 公开接口
+
+```cpp
+#include "axml_audit.hpp"
+
+std::vector<std::uint8_t> manifest = read_axml_bytes();
+axml_audit::AuditResult result =
+    axml_audit::audit_android_manifest(manifest);
+
+if (!result.ok()) {
+    for (const axml_audit::Issue& issue : result.issues) {
+        // issue.code, issue.offset, issue.message
+    }
+}
+
+for (const std::string& permission : result.permissions) {
+    // 已通过结构与位置审计的 uses-permission 名称
+}
+```
+
+`IssueCode` 覆盖顶层/Chunk 边界、字符串池、资源映射、XML 栈、属性遮蔽、
+值冲突、资源 ID 绑定欺骗和隐藏权限等类别；`to_string(IssueCode)` 可用于
+日志和策略映射。
+
+## 构建与测试
+
+```sh
+cmake -S . -B build
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
+
+库目标为 `axml_audit`。源码和测试以
+`-std=c++17 -Wall -Wextra -Wconversion -Werror` 编译，测试样本由测试代码
+直接构造，不依赖外部 APK/AXML 文件。
+
+单元测试包含合法 UTF-8、UTF-16LE、Style Span 清单，以及 Overlay、
+Chunk 长度回绕/截断、字符串偏移越界、缺失 NUL、属性表越界、未闭合标签、
+根闭合后隐藏节点、重复 `android:exported`、布尔 raw/typed 冲突、
+`android:debuggable` 资源 ID 绑定欺骗、隐藏 `<uses-permission>` 和
+命名空间失配等攻击场景。
