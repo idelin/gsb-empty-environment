@@ -1,7 +1,94 @@
-Linux 内核观测安全准入平台与 ftrace 轨迹取证审核模块在摄取来自宿主机或容器节点的原始 `ring_buffer` 二进制事件页流前，需要对其子缓冲区页头 `commit` 字段、`ring_buffer_event` 变长事件流及 64 位单调时间戳链执行静态安全审计，阻断攻击者篡改 `commit` 长度引发越界读或隐藏页尾载荷、利用 `TIME_EXTEND`/`TIME_STAMP` 制造时间戳倒退以伪造事件因果顺序、通过畸形 `PADDING` 或跨页长度回绕隐藏恶意内核追踪记录。请在当前仓库中实现一个可嵌入的 C++17 静态库（仅提供头文件与库接口，零第三方依赖，`-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警编译）：
+# ftrace_audit
 
-1. **Ftrace 事件页头、`commit` 长度掩码与页尾隐藏载荷核验**：接收单页或多页连续 `ring_buffer` 原始二进制页（页大小 `page_size` 为 `4096..65536` 的 2 的幂次），解析每页起始 16 字节小端 `buffer_data_page` 头（8 字节 `uint64_t time_stamp` + 8 字节 `uint64_t commit`）；按 Linux 内核 `RB_MISSED_EVENTS (bit 31)`、`RB_MISSED_STORED (bit 30)` 规范分离标志位与有效提交字节数 `commit_len = commit & 0x3FFFFFFFULL`（严厉拦截高 32 位非零或标志位组合非法，以及 `commit_len` 非 4 字节对齐或 `commit_len > page_size - 16` 的长度回绕/越界）；强制校验页尾未提交区域 `[16 + commit_len, page_size)` 在严格取证策略下不含非零隐藏字节（`PAGE_TAIL_SMUGGLING`），并记录 `RB_MISSED_EVENTS` 丢失窗口标志。
-2. **`ring_buffer_event` 变长流精准解码与填充藏毒拦截**：在 `[16, 16 + commit_len)` 内顺序解析 4 字节小端 `ring_buffer_event` 头（`type_len = hdr & 0x1F`，`time_delta = hdr >> 5`）：(a) `type_len == 1..28` 为内联数据事件，载荷长度精确为 `type_len * 4` 字节；(b) `type_len == 0` 为显式长度数据事件，读取紧随其后的 4 字节 `array[0]` 作为长度（强制 `len >= 4`、4 字节对齐且总占用 `4 + len` 无溢出）；(c) `type_len == 29`（`RINGBUF_TYPE_PADDING`）：当 `time_delta == 0` 时填充直至 `16 + commit_len`，否则读取 `array[0]` 作为额外填充字节数，严厉拦截填充区出现非零隐藏载荷；(d) `type_len == 30`（`RINGBUF_TYPE_TIME_EXTEND`）：组合 59 位增量 `delta = time_delta | (uint64_t(array[0]) << 27)`，强制其后必须紧跟一条合法数据事件（严厉拦截连续双 `TIME_EXTEND`、孤立页尾 `TIME_EXTEND` 或后接 `PADDING`）；(e) `type_len == 31`（`RINGBUF_TYPE_TIME_STAMP`）：组合绝对时间戳 `abs_ts = time_delta | (uint64_t(array[0]) << 27)`，强制后接合法数据事件。确保事件流精准消费至 `16 + commit_len` 无截断或越界。
-3. **跨事件/跨页单调时间戳审计与内核 `trace_entry` 载荷边界核验**：维护跨页单调 64 位时钟状态机：首页以页头 `time_stamp` 初始化，后续每页页头 `time_stamp` 必须不小于上一页末条有效事件时间戳，且页内每次叠加 `time_delta` / `TIME_EXTEND` 无 64 位回绕、每次 `TIME_STAMP` 重置不得小于当前已推进时间戳（精准拦截 `TIMESTAMP_REGRESSION` 时间倒退注入及超过 `policy.max_clock_jump_ns` 的异常时钟跳变）；对每条数据事件载荷校验最小 8 字节内核 `trace_entry` 头（`uint16_t type`、`uint8_t flags`、`uint8_t preempt_count`、`int32_t pid`），核验 `type` 落于调用方传入的合法事件类型白名单且载荷长度不小于该事件类型声明的最小结构体尺寸。
+`ftrace_audit` 是一个零第三方依赖的 C++17 静态库，用于在摄取 Linux
+`ring_buffer` 原始子缓冲区页流之前执行静态取证审核。它只读取调用方提供的
+连续页字节，不依赖内核头文件、系统调用或外部解析器。
 
-交付头文件、源码、构建配置与单元测试，覆盖合法多页 Ftrace 二进制流（含内联事件、显式长事件、`TIME_EXTEND`、`TIME_STAMP` 与合规零填充 `PADDING`）全量通过、`commit` 长度越出 `page_size - 16` 或非 4 字节对齐、页尾未提交区或 `PADDING` 内部夹带非零隐藏字节、孤立或连续双 `TIME_EXTEND`、`TIME_STAMP` 或跨页页头时间戳倒退、事件显式长度 `array[0]` 32 位回绕，以及未知/截断 `trace_entry` 事件类型注入等攻防场景。
+## 能力
+
+- 校验 `page_size` 为 `4096..65536` 的 2 的幂次，并解析每页 16 字节
+  `buffer_data_page` 头。
+- 从 `commit` 中分离 `RB_MISSED_EVENTS` 与 `RB_MISSED_STORED`，掩出
+  `commit_len = commit & 0x3FFFFFFF`；拒绝高 32 位、非法标志组合、未对齐
+  长度和越过 `page_size - 16` 的长度。
+- 严格模式下扫描未提交页尾，拒绝 `PAGE_TAIL_SMUGGLING`。
+- 精确解析内联事件、显式长度事件、`PADDING`、`TIME_EXTEND` 与
+  `TIME_STAMP`，并扫描所有填充区的隐藏非零字节。
+- 维护跨事件、跨页的 64 位单调时钟，检查回退、溢出和可配置的最大跳变。
+- 校验每条数据事件的 8 字节 `trace_entry` 头、事件类型白名单和调用方声明的
+  最小载荷尺寸。
+
+## 构建与测试
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+```
+
+库和测试均使用 `-std=c++17 -Wall -Wextra -Wconversion -Werror`（MSVC 下使用
+`/W4 /WX`）构建。
+
+## 接口
+
+```cpp
+#include <ftrace_audit/ftrace_audit.h>
+
+const ftrace_audit::EventTypeRule rules[] = {
+    {10, 12},  // trace_entry + 4-byte event body
+    {11, 32},
+};
+
+ftrace_audit::AuditPolicy policy;
+policy.event_types = rules;
+policy.event_type_count = 2;
+policy.reject_nonzero_page_tail = true;
+policy.max_clock_jump_ns = 1000000000ULL;
+
+ftrace_audit::AuditResult result =
+    ftrace_audit::audit_ring_buffer_pages(pages, pages_size, 4096, policy);
+if (!result.accepted()) {
+    const ftrace_audit::Finding& first = *result.first_error();
+    // first.error, first.page_index, first.page_offset, first.detail
+}
+```
+
+`EventTypeRule::minimum_payload_size` 指数据事件载荷总字节数，包含 8 字节
+`trace_entry`。空白名单是默认拒绝：任何数据事件都会返回
+`UNKNOWN_EVENT_TYPE`。
+
+## 格式约定
+
+- 所有整数均为小端。
+- 页头 `time_stamp` 是页时钟基准；后续页页头不得小于上一页结束时的时钟。
+- 内联数据事件载荷为 `type_len * 4` 字节，总占用为 `4 + type_len * 4`。
+- 显式长度事件总占用为 `4 + array[0]`，其中 `array[0]` 包含其自身的 4 字节，
+  实际数据从事件偏移 `+8` 开始，载荷为 `array[0] - 4` 字节。
+- 变长 `PADDING` 总占用同样为 `4 + array[0]`；长度字之后到事件末尾必须全零。
+  `time_delta == 0` 的 `PADDING` 一直填充到 `16 + commit_len`。
+- `TIME_EXTEND` 和 `TIME_STAMP` 各占 8 字节，组合值使用
+  `time_delta | (array[0] << 27)`。两者之后必须紧跟数据事件。
+
+## 审计结果
+
+`AuditResult` 同时返回页摘要、有效数据事件和全部错误定位信息。遇到首个结构性
+错误后停止继续解析，避免在不可信长度或时钟状态下继续读取。`Finding` 中的
+`global_offset` 可直接映射回输入字节流。
+
+主要错误码包括：
+
+- `PAGE_TAIL_SMUGGLING`
+- `PADDING_SMUGGLING`
+- `CONSECUTIVE_TIME_EXTEND`
+- `ORPHAN_TIME_EXTEND`
+- `ORPHAN_TIME_STAMP`
+- `TIMESTAMP_REGRESSION`
+- `TIMESTAMP_OVERFLOW`
+- `CLOCK_JUMP_TOO_LARGE`
+- `EXPLICIT_LENGTH_OVERFLOW`
+- `UNKNOWN_EVENT_TYPE`
+- `TRUNCATED_TRACE_ENTRY`
+- `PAYLOAD_TOO_SMALL`
+
+完整枚举及字符串名称见 `include/ftrace_audit/ftrace_audit.h` 与
+`audit_error_name()`。
