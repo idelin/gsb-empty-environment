@@ -1,1 +1,90 @@
-深度学习推理与训练框架（CUDA Graph / HIP Graph 风格）在把多条异步计算流（Stream）上的内核启动、主机-设备拷贝（Memcpy）和跨流事件同步（`EventRecord` / `StreamWaitEvent`）捕获（Stream Capture）为静态有向无环图（DAG）执行时，编译器与调度器必须解决三项核心难题：1）**多流捕获与依赖图重建**：同一流内的操作天然串行依赖；跨流依赖仅通过 `StreamWaitEvent(streamB, event)` 引用 `event` **最近一次**被 `EventRecord(streamA, event)` 的节点建立（同一 `Event` 可在捕获期间被多次 `Record` 覆写，后续 `Wait` 只依赖最新那次 `Record`！），捕获结束时若仍有分叉出去的子流未通过 `Event` 汇合回主捕获流（Dangling Fork Stream），必须报错拒绝非法捕获！2）**冗余同步边传递归约（Transitive Reduction）与最小流/事件分配**：对捕获得到的 DAG 消除全部传递冗余依赖边（若存在路径 `A -> B -> C` 则直接边 `A -> C` 冗余！），再通过最小链覆盖或拓扑流分配将 DAG 映射至最少物理异步流与最少跨流 `Event` 同步原语；3）**条件子图节点（Conditional `IF`/`WHILE` Node）与在线拓扑更新（`GraphExecUpdate`）**：支持在图内嵌入 `IF`/`WHILE` 条件句柄节点（动态根据设备端标志决定是否执行或循环执行子图，且外层后继节点必须等待条件子图全部迭代完成后才启动！），并支持热更新 `GraphExecUpdate`（当新旧图拓扑同构、仅内核参数或拷贝地址变化时零重建原地更新；若节点类型或依赖边拓扑发生变化则返回精确 `TOPOLOGY_CHANGED` 拒绝原地更新！）。为异构计算运行时交付可嵌入的零外部依赖 C++17 多流捕获、传递归约与条件计算图执行库（`-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警）。规则：1）实现多流 `BeginCapture`/`EndCapture`、`LaunchKernel`/`Memcpy`/`EventRecord`/`StreamWaitEvent`，严格校验环路检测、事件重复 `Record` 覆写与未汇合分叉流拒绝；2）实现精确 DAG 传递归约算法（证明归约前后任意两点可达性 100% 等价且边数严格最小！）与最小跨流同步编译；3）实现带 `IF`/`WHILE` 条件子图（含最大迭代防死循环保护）的确定性多流并行执行器，校验任意执行顺序均满足全部因果依赖；4）实现 `GraphExecUpdate` 同构热更新与拓扑变更精确差异诊断。验收覆盖重复 `EventRecord` 覆写语义、未汇合分叉流报错拦截、复杂菱形/网格 DAG 传递归约可达性等价与边数最小化、`IF`/`WHILE` 条件子图执行屏障以及 `GraphExecUpdate` 同构热更与拓扑变更拒绝。
+# cgl — 多流捕获 / 传递归约 / 条件计算图执行库
+
+零外部依赖的 C++17 header-only 库，复刻 CUDA Graph / HIP Graph 风格的多异步流
+Stream Capture、DAG 编译、条件子图执行与执行体热更新能力。仅使用 C++ 标准库。
+
+## 构建与测试
+
+要求编译器支持 C++17，编译选项固定为
+`-std=c++17 -Wall -Wextra -Wconversion -Werror`（零告警）。
+
+```bash
+make test        # 构建并运行全部 32 个验收测试
+make demo        # 端到端示例
+
+# 或使用 CMake
+cmake -S . -B build && cmake --build build
+ctest --test-dir build --output-on-failure
+```
+
+## 模块结构
+
+| 头文件 | 职责 |
+| --- | --- |
+| `include/cgl/types.h` | 节点 / 图 / 描述符 / 状态码等核心值类型 |
+| `include/cgl/graph_ops.h` | 有序去重边集合、深拷贝（含条件子图） |
+| `include/cgl/capture.h` | 多流 `BeginCapture`/`EndCapture`、`LaunchKernel`/`Memcpy`/`EventRecord`/`StreamWaitEvent`、IF/WHILE 捕获帧、环路与悬空分叉校验 |
+| `include/cgl/algorithm.h` | 拓扑排序、可达性、精确传递归约、二分匹配最小链覆盖、最小流/事件编译 |
+| `include/cgl/executor.h` | 多线程协作式执行器、IF/WHILE 屏障、迭代上限、因果时钟校验 |
+| `include/cgl/update.h` | `GraphExecUpdate` 同构热更新与精确拓扑差异诊断 |
+
+## 关键语义
+
+### 1. 多流捕获与依赖图重建
+
+- **同流串行**：同一 `Stream` 上依次发射的节点自动建立串行边。
+- **跨流事件依赖**：`EventRecord` 生成记录节点并把 `Event` 绑定到该节点；
+  同一 `Event` 可被多次 `Record`，绑定关系被覆写。`StreamWaitEvent` 总是解析到
+  **最近一次** `Record` 的节点（测试 `event_rebind_overwrite_semantics` 验证）。
+  等待发射一个显式 `EventWait` 标记节点，只门控其后发射的工作，符合驱动语义。
+- **未汇合分叉拒绝**：每个捕获帧（含条件子图帧）结束时，从根流节点做可达性遍历，
+  任何不可达的流节点判定为悬空分叉流，返回 `DANGLING_FORK_STREAM`
+  （测试 `dangling_fork_stream_rejected`、`conditional_body_dangling_fork_rejected`）。
+- **环路检测**：每条边插入前做增量可达性检查，若新边形成回边立即返回
+  `CYCLE_DETECTED`；编译/执行入口另有 Kahn 拓扑排序兜底。
+
+### 2. 传递归约与最小流 / 事件分配
+
+`ReducedEdges` 对每个节点 `u` 依次展开其直接后继的可达集合，已被先前后继标记到的
+后继必然存在替代路径，对应边被删除。
+
+**可达性等价证明**：被删除的边 `u -> v` 满足存在另一直接后继 `w` 使
+`w ->* v`，又因 `u -> w` 保留，故 `u ->* v` 仍然成立，可达性不丢失；归约只删边、
+不加边，可达性也不会增加。因此归约前后任意两点可达性 100% 等价。
+
+**边数最小性证明**：DAG 的传递归约唯一（Aho–Garey–Ullman 1972）。对归约图中的
+任意保留边 `u -> v`，由于不存在其他 `u ->* v` 路径（否则该边会被算法删除），
+删掉它会令 `v` 从 `u` 不可达。故每条边都不可或缺，边数严格最小。测试
+`IsEdgeMinimal` 逐条删边验证，随机 DAG 属性测试（200 组）验证等价性与极小性。
+
+**最小物理流**：DAG 的最小链覆盖数等于其宽度。`MinChainCover` 在可达关系二分图上
+求最大匹配（Kuhn 增广路），链数 = 节点数 − 匹配数；每条链映射到一条物理流，
+流数最少。**最少事件**：归约图上每条跨流边需要一次同步，同一源节点被多个目标流
+等待时合并为单个 `Event` 记录原语，事件数 = 跨流边的不同源节点数。
+
+### 3. IF / WHILE 条件子图与确定性执行
+
+- 条件节点是**屏障节点**：其外层后继只在子图全部迭代排空后才入队。
+- IF 谓词为假时跳过子图；WHILE 每次迭代重新求值，受 `maxIterations`（默认
+  `2^20`）保护，超限返回 `ITERATION_LIMIT`，杜绝死循环。
+- 执行器采用**协作式递归帧排空**：线程在等待嵌套帧时直接参与执行子帧任务，
+  单工作线程下也不会死锁（回归测试 `single_worker_nested_conditionals_do_not_deadlock`）。
+- 每个节点完成时发布单调逻辑时钟，并校验所有前驱时钟严格更早；就绪队列可随机洗牌，
+  在任意交错调度下都满足全部因果依赖。已通过 ThreadSanitizer / AddressSanitizer /
+  UBSan 与 20 次重复压力运行。
+
+### 4. GraphExecUpdate 热更新
+
+- 先按（类型、流、入/出度、邻接结构）做参数宽松的同构判定（签名剪枝 + 回溯求
+  节点双射）。同构时仅刷新内核参数与 Memcpy 地址，零重建原地更新；条件子图体内的
+  参数同样递归刷新。
+- 节点数、节点类型、依赖边或条件子图拓扑变化时返回 `TOPOLOGY_CHANGED`，并在
+  `UpdateResult.changes` 给出精确差异（`NodeAdded`/`NodeRemoved`/`NodeTypeChanged`/
+  `EdgeAdded`/`EdgeRemoved`/`ConditionalBodyChanged`，含节点索引与边端点）。
+
+## 状态码
+
+`OK`、`INVALID_ARGUMENT`、`NOT_CAPTURING`、`EVENT_NOT_RECORDED`、
+`CYCLE_DETECTED`、`DANGLING_FORK_STREAM`、`TOPOLOGY_CHANGED`、
+`ITERATION_LIMIT`、`EXECUTOR_ERROR`。所有 API 以返回 `StatusError` 方式报错，
+不抛异常。
