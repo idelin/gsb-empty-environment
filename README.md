@@ -1,1 +1,63 @@
-Linux Netfilter Conntrack 在高并发网关中同时承担双向五元组连接跟踪（Original / Reply 方向）与有状态 SNAT/DNAT 转换。实现生产级连接跟踪器面临四处棘手边界：1）双向对称元组与冲突仲裁：每条连接同时注册 `orig_tuple` 与经 NAT 变换后的反向 `reply_tuple`，当多条内网流经 SNAT 映射到同一公网 IP 时，若原始源端口已被同目标五元组占用，必须按端口范围确定性重分配未冲突源端口，且连接销毁前绝不可复分配；2）TCP 严格窗口与 RFC 5961 校验：维护双向 `td_end`、`td_maxend`、`td_maxwin` 与 `wscale`（仅从 SYN/SYN-ACK 选项学习），对落在窗口外的序列号或非精确匹配 `rcv_nxt` 的 `RST` 报文拒绝直接撕毁已建立连接（防盲 RST 注入），同时支持同时打开（Simultaneous Open）与半关闭（FIN-WAIT / CLOSE-WAIT / TIME-WAIT）不同超时切换；3）动态超时表与期望连接（Expectation）：支持按连接状态（`SYN_SENT`/`ESTABLISHED`/`FIN_WAIT`/`TIME_WAIT`）独立管理超时轮并允许为关联子流注册带 TTL 的单次 Expectation 规则；4）表满淘汰策略（Early Drop）：当连接表满时仅允许按 FIFO/LRU 优先驱逐未确认的 `SYN_SENT` 或 `TIME_WAIT` 条目，保护活跃 `ESTABLISHED` 连接。为网络转发网关交付可嵌入的零外部依赖 C++17 头文件与库接口（须以 `-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警编译）。规则：1）实现双向五元组（IPv4/IPv6 + TCP/UDP）连接表、SNAT/DNAT/Masquerade 双向重写与端口碰撞自动避让；2）实现完整 TCP 状态机与带 `wscale` 的双向窗口边界检查（处理 32 位序号回绕与 RFC 5961 盲 RST 拦截）；3）实现分层状态超时推进、Expectation 关联流匹配与表满 Early Drop 驱逐；4）提供单元测试覆盖 32 位序号回绕窗口检验、盲 RST 拦截、多流 SNAT 端口冲突自动避让、同时打开状态迁移及表满优先保护 `ESTABLISHED`。
+# Conntrack Gateway Library
+
+零外部依赖的 C++17 有状态连接跟踪库。提供 IPv4/IPv6、TCP/UDP 双向五元组表、
+SNAT/DNAT/Masquerade、TCP 窗口校验、分级超时、Expectation 与表满 Early Drop。
+
+## 文件
+
+- `include/conntrack/conntrack.hpp`：公共 API，也可通过 `include/conntrack.hpp` 引入。
+- `src/conntrack.cpp`：实现，构建为静态库目标 `conntrack`。
+- `tests/test_conntrack.cpp`：无第三方测试框架的单元测试，由 CTest 执行。
+
+## 构建与测试
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
+ctest --test-dir build --output-on-failure
+```
+
+库和测试均以 `-std=c++17 -Wall -Wextra -Wconversion -Werror` 编译。
+
+## 快速使用
+
+```cpp
+#include "conntrack/conntrack.hpp"
+
+conntrack::ConntrackTable table;
+
+conntrack::Packet packet;
+packet.tuple.source = {*conntrack::IpAddress::parse("192.0.2.10"), 40000};
+packet.tuple.destination = {*conntrack::IpAddress::parse("198.51.100.20"), 443};
+packet.tuple.protocol = conntrack::TransportProtocol::TCP;
+packet.tcp_flags = conntrack::tcp_flag::SYN;
+packet.sequence = 1000;
+packet.window = 65535;
+
+const conntrack::NatRule snat = conntrack::NatRule::snat(
+    *conntrack::IpAddress::parse("203.0.113.10"),
+    conntrack::PortRange{40000, 40100});
+
+const conntrack::ProcessResult result = table.process(packet, /* now_ms = */ 0, snat);
+// result.translated.tuple 是完成 NAT 后应转发的报文元组。
+// result.connection_id 可用于查询状态或 Expectation 关联。
+```
+
+时间统一为调用方提供的单调毫秒值。`process()`、`create_connection()` 和
+`add_expectation()` 会先按该时间推进到期项；也可以周期性调用 `expire(now_ms)`。
+
+## 关键语义
+
+- 每条连接注册原始方向、NAT 后原始方向、NAT reply 方向以及 NAT 前 reply 方向四个别名，
+  因此两侧流量都能命中同一连接。
+- SNAT/Masquerade 源端口首先尝试原端口，冲突时在配置范围内按起始端口循环确定性探测。
+  连接对象仍存在时，其占用端口不会被另一连接复用。
+- TCP `window scale` 只从 SYN / SYN-ACK 选项学习。窗口比较使用 32 位序号偏序，
+  可正确处理回绕；已建立连接中不精确匹配 `rcv_nxt` 的 RST 返回 `BLIND_RESET` 且不改变状态。
+- `CLOSE_WAIT`、`FIN_WAIT_*`/`CLOSING`/`LAST_ACK`、`TIME_WAIT` 使用独立超时值。
+- Expectation 默认单次消费，带独立 TTL，并记录 `master_connection_id`。支持源/目的端口通配。
+- 表满时只会在 `SYN_SENT` 或 `TIME_WAIT` 条目中按 FIFO/LRU 驱逐；
+  无可驱逐条目时返回 `TABLE_FULL`，`ESTABLISHED` 不会被 Early Drop 删除。
+
+`ConntrackTable` 本身不内建锁；嵌入式环境可在外部串行化表操作。`find()` 返回的表内
+裸指针在下一次插入、删除或过期后可能失效。
