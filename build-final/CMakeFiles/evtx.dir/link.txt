@@ -1,0 +1,2 @@
+/Library/Developer/CommandLineTools/usr/bin/ar qc libevtx.a CMakeFiles/evtx.dir/src/evtx_crc32.cpp.o CMakeFiles/evtx.dir/src/evtx_parser.cpp.o CMakeFiles/evtx.dir/src/evtx_binxml.cpp.o
+/Library/Developer/CommandLineTools/usr/bin/ranlib libevtx.a

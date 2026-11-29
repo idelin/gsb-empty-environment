@@ -1,7 +1,66 @@
-安全运营与主机取证平台在解析 Windows 事件日志（`.evtx`）原始二进制文件时，需要防御攻击者通过篡改或截断日志块抹除入侵痕迹、伪造 `ElfFile`/`ElfChnk` CRC32 校验和、制造事件记录首尾尺寸不一致以及构造畸形 BinXML 模板嵌套环路导致日志收集器崩溃或漏报关键告警。请在当前仓库中实现一个可嵌入的 C++17 静态库（仅提供头文件与库接口，零第三方依赖，自行实现 IEEE CRC32，`-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警编译）：
+# EVTX 取证解析静态库 (`libevtx`)
 
-1. **4096 字节 `ElfFile` 文件头与 CRC32 校验**：解析偏移 0 的 8 字节签名 `"ElfFile\0"`、`FirstChunkNumber`、`LastChunkNumber`、`NextRecordIdentifier`、`HeaderSize == 128`、`MinorVersion == 1`、`MajorVersion == 3`、`HeaderBlockSize == 4096`、`NumberOfChunks`、`Flags`（检测 `DIRTY`/`FULL` 状态）与偏移 124 的 `Checksum`；重算偏移 `[0, 120)` 的 CRC32 并与 `Checksum` 比对，校验文件总大小精确覆盖 `4096 + NumberOfChunks * 65536` 且无越界。
-2. **64KB `ElfChnk` 日志块双重 CRC32 与事件记录链表严格解析**：对每个 65536 字节块校验 8 字节签名 `"ElfChnk\0"`、`FirstEventRecordNumber`、`LastEventRecordNumber`、`FirstEventRecordID`、`LastEventRecordID`、`HeaderSize == 128`、`LastEventRecordDataOffset`、`FreeSpaceOffset`（校验 `512 <= FreeSpaceOffset <= 65536`）、`EventRecordsChecksum` 与块头 `Checksum`；分别重算：(a) `EventRecordsChecksum == CRC32(chunk[512 : FreeSpaceOffset])`；(b) 块头 `Checksum == CRC32(chunk[0:120] || chunk[128:512])`；自偏移 512 起顺序解析每条事件记录（4 字节魔数 `0x00002A2A`、4 字节 `Size`、8 字节 `EventRecordID`、8 字节 `WrittenTime`、BinXML 载荷与末尾 4 字节重复 `TrailingSize`），严格校验 `Size >= 28`、`TrailingSize == Size`、`EventRecordID` 单调严格递增且首尾记录 ID 与块头声明一致，防止记录截断或篡改抹痕。
-3. **BinXML 载荷结构与模板嵌套深度/越界防御**：解析每条记录内的 BinXML 令牌流（Fragment Header `0x0F`、OpenStartElement `0x01`/`0x41`、CloseStartElement `0x02`、CloseEmptyElement `0x03`、EndElement `0x04`、Value `0x05`/`0x45`、Attribute `0x06`/`0x46`、TemplateInstance `0x0C` 及 Substitution 数组），校验元素/模板嵌套深度不超过安全上限（如 32）、模板偏移引用不越出块边界且不构成自指/互指模板环路、UTF-16LE 名称与值不越界。
+面向安全运营与主机取证场景的可嵌入 C++17 静态库，用于解析 Windows 事件日志
+(`.evtx`) 原始二进制，并对篡改、截断、伪造校验和与畸形 BinXML 结构进行严格防御。
+零第三方依赖，IEEE CRC32 自行实现，以
+`-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警编译。
 
-交付头文件、源码、构建配置与单元测试，覆盖合法 EVTX 文件与双 CRC32 校验、块头/事件区单字节篡改检测、事件记录首尾尺寸不匹配、`EventRecordID` 跳跃/抹除检测、BinXML 模板指针环路与嵌套深度炸弹拦截等攻防场景。
+## 目录结构
+
+- `include/evtx/evtx.h` — 唯一公开头文件：错误码、解析结果结构与库接口。
+- `src/evtx_crc32.cpp` — 编译期生成表的 IEEE CRC32（多项式 `0xEDB88320`）。
+- `src/evtx_parser.cpp` — `ElfFile` 文件头、`ElfChnk` 双重 CRC32、事件记录链表。
+- `src/evtx_binxml.cpp` / `src/evtx_binxml.h` — BinXML 令牌流与模板环路/深度防御。
+- `src/evtx_byte_reader.h` — 全部带边界检查的小端字节读取器。
+- `tests/` — 零依赖单元测试与合成 EVTX 构造器（无需真实样本文件）。
+
+## 构建与测试
+
+```sh
+cmake -S . -B build
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
+
+产物为静态库 `libevtx.a` 与测试可执行文件 `evtx_tests`。
+若环境中的 `ar` 是 xcode-select 垫片，可显式指定
+`-DCMAKE_AR=/Library/Developer/CommandLineTools/usr/bin/ar
+ -DCMAKE_RANLIB=/Library/Developer/CommandLineTools/usr/bin/ranlib`。
+
+## 防御性校验要点
+
+1. **ElfFile 文件头（4096 字节）**
+   - 签名 `ElfFile\0`、版本 `3.1`、`HeaderSize==128`、`HeaderBlockSize==4096`。
+   - 偏移 124 校验和与 `CRC32([0,120))` 重算值比对。
+   - 文件总尺寸必须精确等于 `4096 + NumberOfChunks * 65536`，乘法带溢出检查。
+   - `Flags` 解码 `DIRTY(0x1)` / `FULL(0x2)` 状态位。
+2. **ElfChnk 块（65536 字节）双重 CRC32**
+   - 事件区校验：`CRC32(chunk[512:FreeSpaceOffset])`。
+   - 块头校验：`CRC32(chunk[0:120] || chunk[128:512])`，跳过 120/124 两个校验字段。
+   - `FreeSpaceOffset` 限定在 `[512, 65536]`。
+   - 事件记录：魔数 `0x00002A2A`、`Size>=28`、末尾 `TrailingSize==Size`、
+     `EventRecordID` 块内严格递增（可选连续 +1）、首尾 ID 与块头声明一致、
+     跨块 ID 单调，任何记录均不得越出事件区。
+3. **BinXML 防御解析**
+   - 元素与模板嵌套深度独立计数，默认上限 32（可经 `EvtxParseOptions` 配置）。
+   - 模板偏移必须落在块内；活动模板偏移栈检测自指与互指环路。
+   - 替换符描述符数量上限 `4096`，防止资源耗尽。
+   - 所有 UTF-16LE 名称/值读取均带边界检查，畸形令牌返回明确错误码而非崩溃。
+
+## 公共接口
+
+- `evtx::parseEvtx(data, size, options)` — 一次性解析整份映像，返回
+  `EvtxParseResult`（含文件头、每个块与每条记录的元数据及错误位置）。
+- `evtx::parseFileHeader(...)` / `evtx::parseChunk(...)` — 分阶段嵌入接口。
+- `evtx::parseEvtxFile(path, options)` — 便捷文件加载接口。
+- `evtx::crc32Ieee(...)` — 可复用的流式 CRC32 原语。
+- `evtx::toString(EvtxError)` — 错误码的可读描述。
+
+## 测试覆盖（36 个用例）
+
+合法多块文件与双 CRC32、IEEE CRC32 标准向量、文件头/块头/事件区单字节篡改、
+伪造校验和仍被结构性校验拦截、文件截断与尺寸不符、记录首尾尺寸不匹配、
+记录越界与魔数损坏、`EventRecordID` 递减/跳跃/跨块抹除/与块头声明不符、
+BinXML 元素与模板深度炸弹、模板自指/互指环路、模板偏移越界、
+UTF-16 越界、未知令牌与不平衡元素等。测试在 AddressSanitizer 与
+UndefinedBehaviorSanitizer 下均通过。

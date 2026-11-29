@@ -1,0 +1,92 @@
+Start testing: Nov 29 08:30 CST
+----------------------------------------------------------
+1/1 Testing: evtx_tests
+1/1 Test: evtx_tests
+Command: "/Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28eVLHLuZSo/workspace/build-final/evtx_tests"
+Directory: /Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28eVLHLuZSo/workspace/build-final
+"evtx_tests" start time: Nov 29 08:30 CST
+Output:
+----------------------------------------------------------
+[ RUN      ] element_nesting_depth_bomb_is_blocked
+[       OK ] element_nesting_depth_bomb_is_blocked
+[ RUN      ] element_nesting_at_limit_is_accepted
+[       OK ] element_nesting_at_limit_is_accepted
+[ RUN      ] custom_depth_limit_is_enforced
+[       OK ] custom_depth_limit_is_enforced
+[ RUN      ] valid_template_instance_is_parsed
+[       OK ] valid_template_instance_is_parsed
+[ RUN      ] self_referencing_template_is_blocked
+[       OK ] self_referencing_template_is_blocked
+[ RUN      ] mutual_template_cycle_is_blocked
+[       OK ] mutual_template_cycle_is_blocked
+[ RUN      ] template_offset_outside_chunk_is_blocked
+[       OK ] template_offset_outside_chunk_is_blocked
+[ RUN      ] template_depth_chain_is_blocked
+[       OK ] template_depth_chain_is_blocked
+[ RUN      ] utf16_name_running_past_record_is_blocked
+[       OK ] utf16_name_running_past_record_is_blocked
+[ RUN      ] unknown_binxml_token_is_rejected
+[       OK ] unknown_binxml_token_is_rejected
+[ RUN      ] unclosed_element_is_rejected
+[       OK ] unclosed_element_is_rejected
+[ RUN      ] valid_file_passes_all_checks
+[       OK ] valid_file_passes_all_checks
+[ RUN      ] flags_dirty_and_full_are_decoded
+[       OK ] flags_dirty_and_full_are_decoded
+[ RUN      ] crc32_matches_known_ieee_check_vector
+[       OK ] crc32_matches_known_ieee_check_vector
+[ RUN      ] file_header_single_byte_tamper_is_detected
+[       OK ] file_header_single_byte_tamper_is_detected
+[ RUN      ] forged_file_checksum_is_still_rejected
+[       OK ] forged_file_checksum_is_still_rejected
+[ RUN      ] truncated_file_is_rejected
+[       OK ] truncated_file_is_rejected
+[ RUN      ] chunk_count_tamper_triggers_header_checksum_failure
+[       OK ] chunk_count_tamper_triggers_header_checksum_failure
+[ RUN      ] declared_chunk_count_greater_than_file_is_rejected
+[       OK ] declared_chunk_count_greater_than_file_is_rejected
+[ RUN      ] bad_file_signature_is_rejected
+[       OK ] bad_file_signature_is_rejected
+[ RUN      ] unsupported_version_is_rejected
+[       OK ] unsupported_version_is_rejected
+[ RUN      ] chunk_header_single_byte_tamper_is_detected
+[       OK ] chunk_header_single_byte_tamper_is_detected
+[ RUN      ] bad_chunk_signature_is_detected
+[       OK ] bad_chunk_signature_is_detected
+[ RUN      ] event_region_single_byte_tamper_is_detected
+[       OK ] event_region_single_byte_tamper_is_detected
+[ RUN      ] forged_event_region_checksum_still_fails_structure
+[       OK ] forged_event_region_checksum_still_fails_structure
+[ RUN      ] trailing_size_mismatch_is_detected
+[       OK ] trailing_size_mismatch_is_detected
+[ RUN      ] record_size_below_minimum_is_detected
+[       OK ] record_size_below_minimum_is_detected
+[ RUN      ] bad_record_magic_is_detected
+[       OK ] bad_record_magic_is_detected
+[ RUN      ] declared_record_size_extending_region_is_detected
+[       OK ] declared_record_size_extending_region_is_detected
+[ RUN      ] record_id_decrease_within_chunk_is_detected
+[       OK ] record_id_decrease_within_chunk_is_detected
+[ RUN      ] record_id_gap_is_detected
+[       OK ] record_id_gap_is_detected
+[ RUN      ] cross_chunk_record_id_gap_is_detected
+[       OK ] cross_chunk_record_id_gap_is_detected
+[ RUN      ] header_record_id_mismatch_is_detected
+[       OK ] header_record_id_mismatch_is_detected
+[ RUN      ] free_space_offset_below_512_is_detected
+[       OK ] free_space_offset_below_512_is_detected
+[ RUN      ] free_space_offset_above_65536_is_detected
+[       OK ] free_space_offset_above_65536_is_detected
+[ RUN      ] empty_chunk_with_zero_ids_is_accepted
+[       OK ] empty_chunk_with_zero_ids_is_accepted
+
+36/36 tests passed, 0 failures
+<end of output>
+Test time =   0.38 sec
+----------------------------------------------------------
+Test Passed.
+"evtx_tests" end time: Nov 29 08:30 CST
+"evtx_tests" time elapsed: 00:00:00
+----------------------------------------------------------
+
+End testing: Nov 29 08:30 CST
