@@ -1,7 +1,132 @@
-ARM64 机密虚拟化 Hypervisor 在接管高敏工作负载前，需要同时对客户机内核的 Stage-1（`TTBR1_EL1`/`TCR_EL1`/`SCTLR_EL1`）与宿主机管理的 Stage-2（`VTTBR_EL2`/`VTCR_EL2`）双阶段 VMSAv8-64 页表进行联合形式化安全核验，确保即使客户机内核被攻陷也无法借 `SCTLR_EL1.WXN=0` 或错误 Stage-2 `S2AP`/`XN` 权限制造可写可执行（W+X）页注入恶意代码、绕过 EL0/EL1 执行隔离（PXN/UXN）或借 Stage-2 根表拼接（Concatenated Level）对齐越界逃逸至宿主机保护物理内存。请在当前仓库中实现一个可嵌入的 C++17 静态库（仅提供头文件与库接口，零第三方依赖，`-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警编译）：
+# ARM64 VMSAv8-64 Double-Stage Audit
 
-1. **`VTCR_EL2` / `VTTBR_EL2` 编码合法性与拼接根表（Concatenated Root）核验**：按 ARMv8-A 架构手册解析 `VTCR_EL2` 的 `T0SZ`、`SL0`（起始级 0/1/2）、`TG0`（4KB/16KB/64KB 粒度）、`PS`（物理地址宽度 32–48 位）、`VS`（8/16 位 VMID）；精确计算起始页表所需拼接表数（1–16 张连续页表）并校验 `VTTBR_EL2.BADDR` 必须按 `concat_tables * page_size` 自然对齐且不超出 `PS` 上限，拒绝非法的 `(TG0, SL0, T0SZ)` 硬件未定义组合（触发 Translation Fault/错位映射）。
-2. **Stage-2 页表遍历与 `S2AP`/`XN[1:0]`/`MemAttr` 及宿主隔离核验**：从物理内存回调遍历完整 Stage-2 页表（支持 Block/Page 描述符与 `Contiguous` 位），按位校验保留位全零、输出 PA 不超过 `PS`、非法 `S2AP == 0b00` 与 `MemAttr` 设备/普通内存一致性；合并全部可达 PA 区间并拦截任何落入宿主机 Hypervisor/EL3 保护物理区或未授权 MMIO 的映射（含 2MB/1GB 大页跨边界覆盖）；同时核验不同安全域 VM 之间不存在共享可写 PA 页（只读共享代码页除外）或 `VMID` 复用冲突。
-3. **Stage-1 × Stage-2 联合 W^X（Write XOR Execute）与特权执行隔离审计**：结合客户机 Stage-1 页表与 `SCTLR_EL1.WXN` 位，将每个有效 VA 映射经 Stage-2 翻译至最终 PA 并求取联合有效权限（可读/可写/EL0可执行/EL1可执行），强制审计：(a) 任何页不得同时具备可写（W）与可执行（EL0-X 或 EL1-X）（若 Stage-1 置 W+X 且 `SCTLR_EL1.WXN=0`，Stage-2 必须通过 `XN`/`S2AP` 兜底截断其一，否则报 `COMBINED_WX_VIOLATION`）；(b) 客户机内核可执行代码段（EL1-X）不得对 EL0 可写，且用户态可写页（EL0-W）必须对 EL1 不可执行（`PXN=1` 或 Stage-2 `XN[0]=1`，防 ret2usr 提权）。
+可嵌入的 C++17 静态库，用于在 ARM64 机密虚拟化 Hypervisor 接管工作负载前，
+联合审计客户机 Stage-1（`TTBR1_EL1` / `TCR_EL1` / `SCTLR_EL1`）与宿主
+Stage-2（`VTTBR_EL2` / `VTCR_EL2`）页表。库不依赖第三方组件，构建启用
+`-std=c++17 -Wall -Wextra -Wconversion -Werror`。
 
-交付头文件、源码、构建配置与单元测试，覆盖合法 4KB/16KB 拼接根表 Stage-2 与联合 W^X 隔离、非法 `(TG0, SL0, T0SZ)` 组合、`VTTBR_EL2` 拼接对齐违例、Stage-2 2MB 大页覆盖 Hypervisor 保护区、联合 W+X 漏洞及缺失 `PXN` 导致的 ret2usr 风险等攻防场景。
+## 构建与测试
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
+ctest --test-dir build --output-on-failure
+```
+
+作为子目录嵌入：
+
+```cmake
+add_subdirectory(armv8-vmsa-audit)
+target_link_libraries(your_hypervisor PRIVATE armv8::vmsa_audit)
+```
+
+公共接口位于 `include/armv8_vmsa_audit.hpp`，实现位于
+`src/armv8_vmsa_audit.cpp`。物理内存回调每次提供 8 字节小端页表描述符。
+
+## 检查范围
+
+### 1. 控制寄存器与拼接根表
+
+- 解析 `VTCR_EL2.T0SZ`、`SL0`、`TG0`、`PS`、`VS` 和
+  `VTTBR_EL2.BADDR` / `VMID` / `CnP`。
+- Stage-2 输入地址限定为 25–48 位（`T0SZ=16..39`），输出地址限定为
+  32/36/40/42/44/48 位；不启用 LPA2 52 位扩展。
+- `SL0` 按架构编码解码，而不是把原始值直接当作级号：
+
+| Granule | `SL0=0` | `SL0=1` | `SL0=2` | `SL0=3` |
+| --- | --- | --- | --- | --- |
+| 4KB | L2 | L1 | L0 | reserved |
+| 16KB / 64KB | L3 | L2 | L1 | reserved |
+
+- 单级表覆盖位数为
+  `index_bits + level_shift`。拼接根表数为
+  `1 << max(0, input_bits - coverage_bits)`，必须位于 1–16。
+- 根表总大小为 `concat_tables * page_size`。`VTTBR_EL2.BADDR`
+  必须自然对齐该大小，且 `BADDR + root_size` 不超过 `PS`。
+- 任何无法由所选 `(TG0, SL0, T0SZ)` 在 16 张表内覆盖的组合返回
+  `INVALID_VTCR_COMBINATION`。
+
+### 2. Stage-2 遍历与宿主隔离
+
+- 从物理内存回调遍历 L0–L3，支持 Table、Block、Page 与 `Contiguous`
+  描述符；块/页大小由粒度和级号精确计算，因此 2MB / 1GB 大页按完整
+  区间检查。
+- 校验描述符类型、级号、块对齐、保留位、输出地址与 `PS` 上限。
+- Stage-2 字段按 `S2AP[1:0]=bits[7:6]`、`MemAttr[3:0]=bits[5:2]`、
+  `XN[0]=bit[53]`、`XN[1]=bit[54]` 解码。
+- `S2AP=0b00` 返回 `INVALID_S2AP`。`MemAttr=0b0000..0b0011` 归为
+  Device，`0b0100..0b1111` 归为 Normal。
+- Device 映射必须完整落入 `authorized_mmio_ranges`；Normal 映射不得
+  覆盖 MMIO 区；可选的 `normal_ram_ranges` 与
+  `enforce_normal_ram_containment` 可进一步限制 RAM 归属。
+- 任何可达 PA 与 `protected_ranges` 相交即返回
+  `PROTECTED_REGION_OVERLAP`，包括大页仅部分跨入保护区的情况。
+- `allow_xs` 与 `allow_dbm` 可显式接受可选 `FnXS`/`DBM` 位；默认按
+  ARMv8-A 基线将二者视为保留位。
+
+### 3. 联合 W^X 与特权隔离
+
+- 从 `TTBR1_EL1` / `TCR_EL1.TG1,T1SZ,IPS` 推导 Stage-1 起始级和根表范围
+  （支持 25–48 位 TTBR1 输入地址），
+  按 `SCTLR_EL1.WXN` 处理写权限隐含的 execute-never。
+- 枚举 Stage-1 叶子映射与 Stage-2 叶子映射，按 IPA 交集切分，输出每个
+  最终 `VA -> IPA -> PA` 区间的联合权限。
+- Stage-1 `AP[2:1]=bits[7:6]`、`PXN=bit[53]`、`UXN=bit[54]`；
+  表项级 `PXNTable` / `UXNTable` 会向子树传播。
+- 联合权限同时满足任一可写与任一可执行时返回
+  `COMBINED_WX_VIOLATION`。
+- EL1 可执行且 EL0 可写时同时返回 `KERNEL_CODE_EL0_WRITABLE` 与
+  `RET2USR_RISK`；`PXN=1`、`UXN=1`、Stage-2 `XN` 或 Stage-2 只读映射
+  均可作为对应兜底。
+
+### 4. 跨 VM 隔离
+
+- `audit_vm_isolation()` 检查不同 VM 的 VMID 复用。
+- 不同 VM 的可达 PA 相交且任一方可写时返回
+  `SHARED_WRITABLE_PAGE`；双方均只读的共享代码页允许。
+
+## 调用示例
+
+```cpp
+#include "armv8_vmsa_audit.hpp"
+
+using namespace armv8::vmsa;
+
+PhysicalRead read_entry = [](std::uint64_t pa, void* dst, std::size_t size) {
+    // The callback must return one little-endian 64-bit translation entry.
+    return read_host_physical(pa, dst, size);
+};
+
+Stage2Policy policy;
+policy.protected_ranges.push_back({0x0000000080000000ULL, 0x0000000000100000ULL});
+policy.authorized_mmio_ranges.push_back({0x0000000090000000ULL, 0x0000000000010000ULL});
+
+const Stage2AuditResult stage2 =
+    audit_stage2({vtcr_el2, vttbr_el2}, read_entry, policy);
+const Stage1AuditResult stage1 =
+    audit_stage1({ttbr1_el1, tcr_el1, sctlr_el1}, read_entry);
+const JointAuditResult joint = audit_joint(stage1, stage2);
+
+for (const AuditIssue& issue : stage1.layout.issues) {
+    report(to_string(issue.code), issue.message);
+}
+for (const AuditIssue& issue : stage2.issues) {
+    report(to_string(issue.code), issue.message);
+}
+for (const AuditIssue& issue : joint.issues) {
+    report(to_string(issue.code), issue.message);
+}
+```
+
+## 测试覆盖
+
+`tests/test_armv8_vmsa_audit.cpp` 覆盖：
+
+- 合法 4KB/40-bit IPA 双根表拼接与 16KB/40-bit IPA 的 16 根表拼接；
+- 非法 `(TG0, SL0, T0SZ)`、保留 `SL0/TG0`、8-bit VMID 高位污染；
+- `VTTBR_EL2` 对拼接根表大小对齐违例；
+- 2MB 与 1GB Block 部分跨入 Hypervisor 保护区；
+- `S2AP=0b00`、保留位、未授权 MMIO 与合法 MMIO allowlist；
+- 联合 W+X、EL1 执行且 EL0 可写、缺失 PXN 的 ret2usr 风险；
+- `SCTLR_EL1.WXN=1`、PXN/UXN 的缓解路径；
+- 跨 VM 共享可写页、VMID 复用及只读共享代码页豁免。
