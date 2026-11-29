@@ -1,1 +1,62 @@
-Linux BFQ（Budget Fair Queueing）I/O 调度器通过基于扇区数预算（Sector Budget）的 B-WF2Q+ 算法而非固定时间片，为每个进程队列提供极低交互延迟与精确磁盘带宽比例分配。核心调度机制包含四处紧密耦合的边界：1）B-WF2Q+ 虚拟开始/完成时间与合格集（Eligible Set）：每个活跃队列分配扇区预算 `B_i` 与权重 `w_i`，入队时计算虚拟起始时间 `S_i` 与虚拟完成时间 `F_i = S_i + B_i / w_i`，仅从满足 `S_i <= V`（系统虚拟时间 `V`）的合格队列中挑选 `F_i` 最小者服务；若队列提前耗尽请求或超时（`budget_timeout`），须按**实际服务扇区数**而非初始分配预算回算并推进其虚拟时间（否则未用完预算的队列会被错误惩罚！）；2）交互/软实时权重提升（Weight-Raising）：检测新启动或低频率突发同步读队列，在 `wr_duration` 窗口内临时将其有效权重倍增（如 `wr_coeff` 倍）以保障低延迟响应，窗口到期后平滑回落原始权重并重排虚拟完成时间；3）同步顺序流空闲等待（Queue Idling）：当正在服务的同步顺序读队列刚发完一个 I/O 且磁盘短暂空闲时，若该队列预测平均思考时间（`think_time`）小于阈值且非高速无排队惩罚设备，调度器须保持 `idling_slice` 微秒等待其下一个连续请求而不立即切走，防止把顺序读打碎成随机寻道；4）防饿死与非对称权重收敛：后台异步写队列不得饿死前台同步读队列，且长期满载下多队列吞吐量严格按权重比例收敛。为存储 I/O 子系统交付可嵌入的零外部依赖 C++17 头文件与库接口（须以 `-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警编译）。规则：1）实现 B-WF2Q+ 虚拟时间推进、按实际消费扇区回退结算及动态预算自适应调整（顺序流增大预算、随机流减小预算）；2）实现 Weight-Raising 突发权重提升与超时回落；3）实现同步顺序流 Queue Idling 等待窗与随机流免等待切换；4）提供确定性虚拟时钟仿真测试，验证按实际扇区回算无误罚、Weight-Raising 低延迟抢占、Queue Idling 保护顺序流连续性及长期权重比例精确收敛。
+# BFQ 扇区预算调度器
+
+零外部依赖的 C++17 头文件实现，提供 B-WF2Q+ 虚拟时间、扇区预算、Weight-Raising、同步顺序流 Queue Idling，以及确定性虚拟时钟测试。时间单位为微秒，服务量单位为 512 字节扇区。
+
+## 构建与测试
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+```
+
+CMake 目标为 `bfq::bfq_scheduler`，公开头文件为 `<bfq/bfq_scheduler.hpp>`。目标通过 INTERFACE 编译选项强制启用 `-Wall -Wextra -Wconversion -Werror`，测试也使用相同告警等级编译。
+
+## 快速使用
+
+```cpp
+#include <bfq/bfq_scheduler.hpp>
+
+int main()
+{
+    bfq::SchedulerConfig config;
+    bfq::BfqScheduler scheduler(config);
+
+    bfq::QueueConfig queue_config;
+    queue_config.name = "reader";
+    queue_config.weight = 100;
+    const bfq::QueueId queue = scheduler.add_queue(queue_config);
+
+    bfq::IoRequest request;
+    request.sectors = 8;
+    request.synchronous = true;
+    request.sequential = true;
+    scheduler.enqueue(queue, request, 0);
+
+    const bfq::Decision decision = scheduler.next(0);
+    if (decision.kind == bfq::DecisionKind::service)
+        scheduler.charge(decision.queue, 8, 50);
+
+    const bfq::Decision idle = scheduler.next(50);
+    return idle.kind == bfq::DecisionKind::idle ? 0 : 1;
+}
+```
+
+## 调度语义
+
+- 队列激活时计算 `S = max(V, F_prev)` 与 `F = S + B / w_eff`。选取时先排除 `S > V` 的队列，再选择合格队列中 `F` 最小者；若无合格队列，则将 `V` 推进到最小 `S`。
+- 每次 `charge()` 按实际消费扇区推进 `V += actual / sum(w_eff)`，并在预算轮结束时以 `F = S + Σ(actual / w_at_service)` 结算。提前耗尽请求、`budget_timeout()` 或预算耗尽都不会把未消费预算计入虚拟完成时间。
+- Weight-Raising 在队列新启动或低频率同步读到达时生效，持续 `weight_raise_duration_us`，期间 `w_eff = w * weight_raise_coefficient`。到期后未消费预算按原权重重新计算完成时间，已消费部分保留当时权重的成本，因此不会追溯惩罚。
+- 预算自适应在每轮结束时执行：顺序流增加预算，随机流减小预算，并受 `min_budget`、`max_budget` 约束。
+- Queue Idling 仅在刚完成的请求为同步顺序读、队列已空、没有其他 backlog、预测思考时间不超过阈值、且设备未标记为高速无排队惩罚时启用。等待窗为 `idling_slice_us`；同一队列在窗口内的新请求会立即恢复调度，随机流不会进入等待。
+- 所有比较使用虚拟完成时间、起始时间和队列 ID 依次打破平局，调度结果不依赖系统时钟或容器遍历的不确定顺序。
+
+## 主要接口
+
+- `add_queue()` / `remove_queue()` / `enqueue()`：管理队列与挂起 I/O。
+- `next()`：返回 `service`、`idle` 或 `none` 决策；`service` 时给出队列 ID。
+- `charge()`：提交实际服务扇区，返回被接受的数量；完成预算轮或清空请求时自动结算。
+- `budget_timeout()` / `expire_budget()`：以实际服务量提前结束当前预算轮，并在仍有 backlog 时重新激活。
+- `raise_weight()` / `expire_weight_raises()`：显式控制或推进 WR 窗口。
+- `snapshot()`：读取虚拟标签、实际结算值、预算、待服务量、预测思考时间与 WR 状态。
+- `stats()`：读取服务、超时、WR 和 idling 计数。
