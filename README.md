@@ -1,7 +1,81 @@
-Linux 多租户容器安全治理平台与内核密钥环（Keyrings）基线合规审核组件在准入宿主机/容器密钥环快照与内核非对称信任根配置前，需要对其密钥链接拓扑、32 位 `key_perm_t` 权限位掩码及内嵌 X.509 信任证书执行静态安全核验，阻断配置缺陷导致跨 `user_ns`/跨会话私密密钥泄漏、非属主通过过宽的 `KEY_GRP`/`KEY_OTH` 掩码读取或篡改 `logon`/`encrypted` 密钥、深层嵌套或环路链接引发内核查找异常，或将非 CA 弱算法证书混入内核信任根。请在当前仓库中实现一个可嵌入的 C++17 静态库（仅提供头文件与库接口，零第三方依赖，`-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警编译）：
+# keyring_audit
 
-1. **Linux 密钥环拓扑环路、深度上限与跨会话/跨 `user_ns` 密钥泄漏核验**：解析密钥环快照，包含每个密钥对象（正整数 `key_serial_t`、类型 `keyring`/`user`/`logon`/`asymmetric`/`encrypted`、`uid`/`gid`、32 位 `perm`、`expiry` 时间戳、`payload` 字节、所属 `user_ns_id`/`session_id`）及密钥环子链接列表；强制全部 `key_serial_t` 唯一且非零、仅 `keyring` 类型允许拥有子链接、所有链接目标均存在；构建有向链接图执行 DFS，严厉拦截任意直接/间接密钥环环路以及嵌套深度超过 Linux 内核硬上限 `KEYRING_SEARCH_MAX_DEPTH (6)` 的链条；逐一追踪各进程/容器根密钥环（`session`/`process`/`thread`/`user`）的可达集合，严格阻断宿主机或其他租户 `user_ns_id`/`session_id` 专属的敏感密钥（`user`/`logon`/`encrypted`）出现在非授权容器可达路径内的跨会话密钥泄漏。
-2. **32 位 `key_perm_t` (`KEY_POS`/`USR`/`GRP`/`OTH`) 掩码合规与内核有效权限求解**：严格按 Linux 内核 `include/linux/key.h` 位布局解析 32 位 `perm`（`POS` bits `31:24`、`USR` bits `23:16`、`GRP` bits `15:8`、`OTH` bits `7:0`，每 8 位段低 6 位为 `VIEW (0x01)`、`READ (0x02)`、`WRITE (0x04)`、`SEARCH (0x08)`、`LINK (0x10)`、`SETATTR (0x20)`，强制高两位 `0xC0` 全零）；精确实现内核 `key_task_permission` 有效权限计算（综合调用方主体的持有链 `possessor` 可达性、`uid` 匹配、主/附加 `gid` 匹配与 `OTH` 掩码按位或）；严厉拦截：(a) 任何非公开密钥对 `KEY_OTH` 置位 `READ`/`WRITE`/`LINK`/`SETATTR`；(b) `logon` 类型密钥在任意主体段置位 `READ (0x02)` 违背内核不可读语义；(c) 敏感密钥向 `KEY_GRP` 开放 `READ` 或允许非属主 `SETATTR` 篡改属主/掩码；(d) 策略要求过期控制的高危临时密钥缺失 `expiry` 或已过期仍活跃。
-3. **`asymmetric` 内嵌 X.509 信任根严格 ASN.1 DER 解析与证书约束审计**：对所有 `asymmetric` 类型密钥的二进制载荷执行严格 ASN.1 DER 解码（拒绝不定长编码、非最短长度编码与顶层 `SEQUENCE` 后尾随垃圾字节），解析 `TBSCertificate` 的 `version`（强制 `v3` 即 `2`）、`serialNumber`（正整数）、`signature` 算法 OID（严厉拦截 MD5/SHA-1 等弱签名 OID）、`validity`（UTC/GeneralizedTime 与审计基线时间比对拦截已过期或未生效证书）、`SubjectPublicKeyInfo`（校验 RSA 模数位宽 `>= 2048` 或合规 ECDSA P-256/P-384 参数）以及 v3 扩展 `BasicConstraints (2.5.29.19)` 与 `KeyUsage (2.5.29.15)`；强制挂载于系统信任根密钥环（如 `.builtin_trusted_keys`/`.platform`）中的证书必须满足 `cA == TRUE` 且置位 `keyCertSign`，拦截终端实体证书冒充信任根或 `cA == FALSE` 却置位 `keyCertSign` 的越权扩展。
+`keyring_audit` 是一个零第三方依赖的 C++17 静态库，用于在准入宿主机或容器前，
+对 Linux keyrings 快照、`key_perm_t` 权限和 `asymmetric` 密钥中的 X.509 信任根
+做确定性安全审计。
 
-交付头文件、源码、构建配置与单元测试，覆盖合法多命名空间隔离密钥环（含合规 `POS`/`USR` 掩码、受控 `logon` 密钥与合法 v3 CA X.509 信任根）全量通过、跨 `user_ns` 会话密钥环误链入租户 A 私钥、密钥环嵌套环路与深度 7 超限、`KEY_OTH` 误开 `READ`/`SETATTR`、`logon` 密钥置位 `READ`、RSA 1024 位或 SHA-1 弱证书，以及 `cA == FALSE` 非 CA 证书混入 `.builtin_trusted_keys` 等系统安全场景。
+## 构建
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+```
+
+库源码和测试均以 `-Wall -Wextra -Wconversion -Werror` 编译。公共头文件为
+`include/keyring_audit.hpp`，目标名为 `keyring_audit::keyring_audit`。
+
+## 快速使用
+
+```cpp
+#include "keyring_audit.hpp"
+
+keyring_audit::Snapshot snapshot;
+// Fill snapshot.keys and snapshot.roots from the host/container keyring dump.
+
+keyring_audit::AuditOptions options;
+options.audit_time = 1767225600;  // X.509 validity baseline, Unix seconds.
+
+const keyring_audit::AuditResult result =
+    keyring_audit::audit_snapshot(snapshot, options);
+if (!result.ok()) {
+    for (const auto& violation : result.violations) {
+        // Reject admission and emit policy telemetry.
+        report(keyring_audit::to_string(violation.code), violation.message);
+    }
+}
+```
+
+`audit_time == 0` 时库使用当前系统时间。审计时间只影响高危临时密钥过期检查与
+X.509 `notBefore`/`notAfter` 检查。
+
+## 审计语义
+
+- `KeyObject::serial` 必须为正的唯一 `key_serial_t`；只有 `KeyType::Keyring`
+  可以包含 `links`，每个链接目标必须存在。
+- 链接图从每个 keyring 以深度 1 开始做 DFS。任意直接或间接环路均被阻断；
+  `AuditOptions::max_keyring_depth` 只能收紧内核硬上限 6，链上第 7 个 keyring
+  会产生 `KeyringDepthExceeded`。
+- `RootKind::Session/Process/Thread/User` 是应用侧审计根。根可达的
+  `user`/`logon`/`encrypted` 密钥必须与根具有完全相同的 `user_ns_id` 与
+  `session_id`；否则产生 `CrossNamespaceKeyLeak`。`BuiltinTrustedKeys` 和
+  `Platform` 根用于标记系统信任锚；根名称 `.builtin_trusted_keys`、
+  `.secondary_trusted_keys`、`.platform` 也会被识别为系统信任锚。
+- 权限按 `POS 31:24`、`USR 23:16`、`GRP 15:8`、`OTH 7:0` 解释，每段低 6 位
+  有效、高 2 位必须为零。`effective_permissions()` 返回未展开的低 6 位掩码：
+  先按 UID、主/附加 GID、OTH 的优先级选择身份段，再把 possessor 段按位或入
+  结果，与内核 `key_task_permission()` 一致。
+- 私有密钥不得通过 `KEY_OTH` 开放 READ/WRITE/LINK/SETATTR；`logon` 任意段
+  均不得开放 READ；`user`/`logon`/`encrypted` 不得向 `KEY_GRP` 开放 READ 或
+  SETATTR。需要公开只读能力时，调用方可显式设置 `publicly_accessible`。
+- `high_risk_temporary` 密钥必须有 `expiry`，且活跃密钥在审计时间不得已过期。
+- 每个 `asymmetric` 载荷都按严格 DER 解析为 X.509 v3 证书：拒绝不定长、
+  非最短长度、非最短 INTEGER/OID、尾部垃圾和非法 BIT STRING。证书要求正整数
+  serial、非 MD5/SHA-1 的允许签名算法、有效的 UTC/GeneralizedTime，以及
+  RSA >= 2048 位或 P-256/P-384 未压缩 EC 公钥。
+- 系统信任根中的证书必须具有 `BasicConstraints cA == TRUE` 和
+  `KeyUsage keyCertSign`。任何 `cA == FALSE` 但置位 `keyCertSign` 的证书都会
+  被拒绝；重复扩展和未知 critical 扩展同样被拒绝。
+
+## 测试覆盖
+
+`tests/keyring_audit_tests.cpp` 自带 DER 证书构造器，不依赖 OpenSSL，覆盖：
+
+- 多租户/多命名空间合法隔离、合规 POS/USR、受控 `logon`/`encrypted` 密钥；
+- 合法 RSA-2048 与 EC P-256/P-384 v3 CA 信任根；
+- 跨 `user_ns`/跨会话敏感密钥泄漏；
+- keyring 环路、7 层 keyring 链；
+- `KEY_OTH` READ/SETATTR、保留位、`logon` READ；
+- RSA-1024、SHA-1、`cA == FALSE` 冒充系统信任根；
+- 证书已过期、尚未生效及 GeneralizedTime 有效期；
+- 不定长、非最短长度和顶层尾随垃圾 DER 输入。
