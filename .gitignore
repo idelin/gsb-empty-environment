@@ -1,0 +1,9 @@
+/build*/
+*.o
+*.a
+*.dylib
+*.so
+*.so.*
+*.dll
+*.lib
+*.exe
