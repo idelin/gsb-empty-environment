@@ -1,7 +1,83 @@
-Linux 主机强制访问控制（MAC）策略准入平台在将编译后的 AppArmor 二进制 Profile 下发至内核前，需要对其 `aa_unpack` 标签流、内嵌压缩确定性有限自动机（HFA / `yyth` 表集）转移数组及路径访问规则执行静态安全审计，阻断恶意或损坏策略通过 `def[]` 默认回退链环路触发内核 HFA 匹配死循环、利用 `base[s] + ec` 越界或整数回绕读取非法状态、或借助双斜杠/尾斜杠/NUL 截断与无限制 `UX` 执行规则绕过敏感路径隔离。请在当前仓库中实现一个可嵌入的 C++17 静态库（仅提供头文件与库接口，零第三方依赖，`-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警编译）：
+# AppArmor 策略静态审计库（aaudit）
 
-1. **AppArmor 二进制标签流与 HFA `yyth`（`0x1B5E783D`）表集边界核验**：按 AppArmor `aa_unpack` 协议解析大端标签序列（`AA_U8`/`AA_U16`/`AA_U32`/`AA_U64`/`AA_NAME`/`AA_STRING`/`AA_BLOB`/`AA_STRUCT`/`AA_STRUCTEND`/`AA_LIST`/`AA_LISTEND`），严格限制嵌套深度并拦截截断与非法标签；从 `AA_BLOB` 提取 HFA `table_set_header`（校验魔数 `0x1B5E783D`、对齐与总长度）及各子表（`ACCEPT 1`、`BASE 2`、`CHK 3`、`DEF 4`、`NXT 5`、`EC 6`、`ACCEPT2 7`，支持 8/16/32 位元素宽度），校验 `base`/`def`/`accept` 长度等于 `num_states`，`nxt`/`chk` 长度等于 `num_trans`，且 `ec[256]` 中所有字节映射值均合法。
-2. **HFA 状态转移防越界与 `def[]` 默认回退链无环审计**：静态遍历全部状态 `s in [0, num_states)`，沿 `s -> def[s] -> ...` 追踪默认回退链，严格校验 `def[s] < num_states` 并检测任意非零终态前的回退环路（阻断内核匹配死循环）；对所有状态 `s` 与有效等价类 `c` 校验索引 `idx = base[s] + c` 无 32 位回绕，若 `idx < num_trans && chk[idx] == s`，强制 `nxt[idx] < num_states` 且接受表权限掩码不含未定义保留位。
-3. **敏感路径规则绕过与高危 `W+X`/无限制执行（`UX`）可达性审计**：在已核验的 HFA 上实现确定性路径匹配引擎与图可达性检查，对照安全策略基线自动审计：(a) 敏感系统路径（如 `/etc/shadow`、`/proc/sys/kernel/*`、`/dev/mem`）及其常见变形路径（连续斜杠 `//`、尾斜杠、`/./` 片段及内嵌 NUL 字节）均不得获得写权限（`AA_MAY_WRITE`）或无过渡无限制执行权限（`UX`）；(b) 可写临时目录（如 `/tmp/**`、`/dev/shm/**`）不存在同时授予写与执行（`AA_MAY_WRITE | AA_MAY_EXEC`）的可达接受状态。
+`aaudit` 是一个零第三方依赖的 C++17 静态库，用于在 AppArmor 二进制
+Profile 下发给内核前执行静态准入审计：
 
-交付头文件、源码、构建配置与单元测试，覆盖合法 AppArmor 二进制 Profile 与 HFA 表集全量通过、标签流截断与 `yyth` 魔数错误、`def[]` 回退环路、`base[s] + ec` 转移越界/指向非法状态、双斜杠路径变形绕过 `/etc/shadow` 拒绝规则以及 `/tmp/**` 授予 `W+X` 或 `UX` 权限违例等系统安全场景。
+- 按 `aa_unpack` 标签树解析大端策略流，限制嵌套深度、元素数量和 payload
+  长度，拒绝截断、未知标签及不匹配的 `AA_STRUCTEND` / `AA_LISTEND`。
+- 从 `AA_BLOB` 中解析 yyth HFA 表集，校验 `0x1B5E783D` 魔数、8 字节对齐、
+  `th_hsize` / `th_ssize` 总长度、表 ID、重复表、元素宽度及必需子表。
+- 校验 `base` / `def` / `accept` 与 `num_states` 一致，`chk` / `nxt` 与
+  `num_trans` 一致，`ec` 恰好包含 256 个等价类映射且类值落在转移表范围内。
+- 检查默认回退链 `s -> def[s] -> ...` 最终到达状态 0，拒绝环路。
+- 检查 `base[s] + ec[byte]` 的 32 位回绕、越界探测、`chk` 合法性以及命中
+  转移的 `nxt` 状态范围，并拒绝接受表中的未定义权限位。
+- 使用已核验 HFA 执行确定性路径匹配和可达状态 BFS，审计敏感路径变形
+  （`//`、尾斜杠、`/./`、内嵌 NUL）、敏感路径写/UX 权限，以及
+  `/tmp/**`、`/dev/shm/**` 中的 `W+X` 或 UX 接受状态。
+
+## 目录结构
+
+- `include/aaudit/`：公共头文件，入口为 `aaudit/aaudit.hpp`。
+- `src/`：标签流、HFA 和路径审计实现。
+- `tests/`：合法 Profile、HFA 宽度、截断、魔数、默认链环路、转移越界、
+  路径变形及 `W+X` / UX 违例测试。
+
+## 构建
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+```
+
+库目标为 `aaudit`，别名 `aaudit::aaudit`。源码和目标均使用
+`-std=c++17 -Wall -Wextra -Wconversion -Werror` 编译。
+
+## 公共接口
+
+```cpp
+#include <aaudit/aaudit.hpp>
+
+aaudit::ProfileAuditOptions options;
+aaudit::ProfileAuditReport report;
+
+const aaudit::Status status =
+    aaudit::audit_profile(aaudit::ByteView(profile_bytes), options, report);
+if (!status.ok()) {
+    // 解析/结构错误，或 ErrorCode::AuditViolation（此时 report 中仍有 findings）
+}
+if (!report.ok()) {
+    for (const aaudit::Finding& finding : report.audit.findings) {
+        // finding.code / path / state / access / detail
+    }
+}
+```
+
+`audit_profile()` 在发现策略安全问题时返回 `AuditViolation`，同时保留完整的
+`ProfileAuditReport::audit`，便于准入服务记录并拒绝下发。
+
+低层入口：
+
+- `aaudit::unpack()` / `aaudit::UnpackWriter`：标签流解析和测试/工具侧编码。
+- `aaudit::parse_hfa_table_set()`：仅切分 yyth 表集，不执行语义审计。
+- `aaudit::validate_hfa_table_set()`：将表集转换为带界状态机并执行完整结构检查。
+- `aaudit::parse_hfa()`：上述两步的组合入口。
+- `aaudit::audit_hfa()`：对已核验 `Hfa` 执行默认安全基线或自定义策略审计。
+
+## 格式假设
+
+- `aa_unpack` 数字、名字/字符串长度及 Blob 长度默认按大端读取；可通过
+  `UnpackOptions::endian` 切换。标签值与内核 `enum aa_code` 一致：
+  `AA_U8=0` 到 `AA_LISTEND=10`。
+- yyth 表集头为 `magic,u32 hsize,u32 ssize,u16 flags,version...`，头部和
+  每个表数据按 8 字节对齐。子表头为
+  `u16 id,u16 flags,u32 hilen,u32 lolen`，元素数默认等于 `lolen`；若
+  `hilen != 0`，元素数为 `hilen * lolen`。
+- 子表 ID 为 `ACCEPT=1, BASE=2, CHK=3, DEF=4, NXT=5, EC=6, ACCEPT2=7`。
+  元素宽度 flags 接受规范值 `1/2/4`（也兼容 `8/16/32`）。
+- `AA_EXEC_UX` 是审计模型中的合成接受位（bit 15）；真实 AppArmor 执行过渡
+  在解析阶段需要映射到该位，或由准入服务在调用审计前完成映射。
+- 默认严格拒绝所有 `base[s] + ec[c] >= num_trans` 的探测。仅当需要兼容
+  依赖越界探测回退的旧 HFA 时，才应显式设置
+  `HfaValidationOptions::reject_out_of_range_probes = false`。
