@@ -1,7 +1,106 @@
-终端软件供应链准入网关在分发 Windows AppX / MSIX 安装包前，需要对其内部 ZIP 归档结构、`AppxBlockMap.xml` 64KB 分块哈希表以及 `AppxSignature.p7x` 签名摘要绑定关系进行深度静态审计，防止攻击者利用 ZIP 双重条目阴影（Local File Header 与 Central Directory 偏移/名称差异）、替换未登记在 BlockMap 中的幽灵载荷文件、篡改 64KB 数据块并绕过稀疏校验，或修改签名容器的 4 字节魔数与核心清单摘要实施供应链投毒。请在当前仓库中实现一个可嵌入的 C++17 静态库（仅提供头文件与库接口，零第三方依赖，`-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警编译）：
+# MSIX/AppX Admission Audit Library
 
-1. **严格 ZIP 容器解析与 ZIP 阴影/走私攻击检测**：从只读内存缓冲区解析 ZIP End of Central Directory（EOCD，支持 ZIP64 扩展）、Central Directory（CD）与每个条目的 Local File Header（LFH），强制核验：(a) 禁止存在重复规范化路径名（忽略大小写及 `/` 与 `\` 混用后的碰撞，阻断 Windows 大小写不敏感路径阴影攻击）与 `..`/盘符路径穿越；(b) 每个条目的 CD 与 LFH 在文件名、压缩方法、CRC-32、压缩大小、未压缩大小必须完全一致，严禁 LFH 与 CD 指向不同载荷区间或存在重叠数据段；(c) 禁止在 EOCD 之后或条目间隙藏匿超界未索引走私数据，并自实现无外部依赖的 RFC 1951 DEFLATE 解压（支持 Stored `0` 与 Deflate `8`）及 SHA-256 计算。
-2. **`AppxBlockMap.xml` 解析与全量 64KB 分块摘要一致性审计**：解析包内 `AppxBlockMap.xml`（拒绝 `<!DOCTYPE>`/外部实体），提取 `<BlockMap HashMethod="...">`（仅允许 SHA-256/SHA-384/SHA-512，阻断 SHA-1 降级）及每个 `<File Name Size LfhSize>` 下的全部 `<Block Hash Size>` 条目；核对：(a) 包内除 `AppxBlockMap.xml`、`AppxSignature.p7x`、`[Content_Types].xml`、`AppxMetadata/CodeIntegrity.cat` 外的所有文件必须与 BlockMap 形成**精确一一对应**（既拦截未在 BlockMap 登记的幽灵可执行文件，也拦截 BlockMap 声明但包内缺失的文件）；(b) 对每个文件按 65536 字节（64KB）切分解压后的原始流，逐块比对 Base64 编码的 SHA-256 哈希与最后一块余数长度，并核验 `LfhSize` 与实际 LFH 字节长度精确相等。
-3. **`AppxSignature.p7x` 魔数头、核心摘要绑定与可注入签名核验**：解析 `AppxSignature.p7x` 开头 4 字节魔数 `PKCX`（`0x50 0x4B 0x43 0x58`）及其后的 ASN.1 DER PKCS#7 SignedData 容器，提取 SpcIndirectDataContent 中的 `APPX_SIP_CLIENT_DATA` 四组摘要（`AXPC` 核心 ZIP 元数据、`AXCD` Central Directory、`AXCT` `[Content_Types].xml`、`AXBM` `AppxBlockMap.xml` 摘要），分别对归档内对应真实字节重算 SHA-256 并常量时间比对，同时通过调用方注入的密码学验签回调核验签名者证书与 `SignedData` 签名完整性，阻断替换 `AppxBlockMap.xml` 或篡改 CD 的绕过攻击。
+`msixaudit` is a dependency-free C++17 static library for deep static
+inspection of Windows AppX/MSIX packages. It accepts a package as a read-only
+memory buffer and reports structural ZIP smuggling, BlockMap tampering, and
+signature digest-binding failures without extracting files to disk.
 
-交付 C++17 头文件、源码、构建配置与单元测试，覆盖合法 MSIX/AppX 归档全链路审计通过、大小写/斜杠碰撞重复 ZIP 条目阴影拦截、LFH 与 CD 长度/偏移不一致阻断、篡改单个 64KB 数据块 1 字节被 BlockMap 精确捕获、未登记幽灵 DLL 文件拦截，以及篡改 `AppxBlockMap.xml` 导致 `AXBM` 摘要失配检测。
+## Build and test
+
+```sh
+cmake -S . -B build
+cmake --build build
+cd build && ctest --output-on-failure
+```
+
+The library and tests compile with
+`-std=c++17 -Wall -Wextra -Wconversion -Werror` and have no third-party
+dependencies.
+
+## API
+
+```cpp
+#include "msixaudit/msix_audit.h"
+
+msixaudit::AuditOptions options;
+options.verify_signature =
+    [](const msixaudit::SignatureView& signature, std::string& reason) {
+        // Verify PKCS#7 SignedData with the caller's crypto provider and
+        // enforce the desired certificate-chain policy.
+        return VerifyWithMyCryptoProvider(signature, &reason);
+    };
+
+msixaudit::AuditReport report =
+    msixaudit::audit_package(package_bytes, options);
+if (!report.ok()) {
+    for (const msixaudit::Issue& issue : report.errors) {
+        std::cerr << issue.code << ": " << issue.detail << '\n';
+    }
+}
+```
+
+`SignatureView` exposes the full p7x bytes, the DER ContentInfo, the signed
+SpcIndirectDataContent, the SignerInfo signature value, and the first embedded
+signer certificate. The callback is mandatory when `require_signature` is true.
+The library does not implement public-key cryptography, certificate-chain
+validation, revocation, or timestamp policy; those remain injectable trust
+decisions.
+
+## Enforced checks
+
+**ZIP container**
+
+- EOCD must end exactly at EOF; post-EOCD bytes and unindexed gaps are rejected.
+- ZIP64 EOCD, locator, and legacy EOCD fields must agree and abut exactly.
+- Central directory records and local file headers must be structurally valid,
+  contiguous, and non-overlapping.
+- Every CD/LFH pair must have identical names, flags, methods, CRC-32, and
+  resolved 32/64-bit sizes.
+- Data-descriptor, encrypted, patched, and multi-disk entries are rejected.
+- Normalized paths are ASCII-case-folded and treat `/` and `\` identically.
+  Duplicate normalized names, `..`, absolute paths, drive/ADS colons, reserved
+  device names, and Windows-trimmable components are rejected.
+- Only Stored (`0`) and Deflate (`8`) are accepted. Inflation, declared size,
+  and CRC-32 are checked for every entry under configurable expansion limits.
+
+**AppxBlockMap.xml**
+
+- DTDs, entity declarations, external entities, unknown entities, and malformed
+  XML are rejected.
+- `HashMethod` accepts SHA-256, SHA-384, or SHA-512 names and their W3C URI
+  forms. SHA-1 and weaker methods are rejected.
+- Non-reserved ZIP files and BlockMap `<File>` entries must form an exact
+  one-to-one set. The four exclusions are `AppxBlockMap.xml`,
+  `AppxSignature.p7x`, `[Content_Types].xml`, and
+  `AppxMetadata/CodeIntegrity.cat`.
+- `File Size`, `File LfhSize`, 64 KiB block boundaries, final-block remainder,
+  Base64 digest lengths, and every per-block digest are checked.
+- `LfhSize` is compared with the actual `30 + name_length + extra_length`
+  local-header length.
+
+**AppxSignature.p7x**
+
+- The `PKCX` magic and a strict DER PKCS#7 SignedData envelope are required.
+- The SIP signed content must contain exactly one 32-byte binding for each of
+  `AXPC`, `AXCD`, `AXCT`, and `AXBM`. String, OCTET STRING, BMPString, UTF-16LE,
+  UTF-16BE, and nested DER encodings are recognized.
+- Digests are compared in constant time:
+  - `AXCT`: SHA-256 of `[Content_Types].xml` content.
+  - `AXBM`: SHA-256 of `AppxBlockMap.xml` content.
+  - `AXCD`: SHA-256 of the central-directory records, excluding the signature
+    record (full-CD encoding is also accepted for compatibility).
+  - `AXPC`: SHA-256 of local headers plus compressed entry data, excluding the
+    signature entry. Header-only and payload-only encodings are accepted for
+    compatibility with historical signers.
+- The injected verifier is always required to authenticate SignedData and apply
+  signer-certificate policy.
+
+## Notes
+
+- Path case folding is ASCII. Non-ASCII names must match byte-for-byte; callers
+  with Unicode case-folding requirements should pre-normalize the package or
+  perform an additional platform-specific policy check.
+- Default decompression limits are 512 MiB per entry and 1 GiB total; both are
+  configurable in `AuditOptions`.
+- `AuditReport` is non-throwing for malformed input. Callbacks that throw are
+  converted into `signature.invalid` findings.
