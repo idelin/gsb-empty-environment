@@ -1,1 +1,102 @@
-Linux TC CAKE（Common Applications Kept Enhanced）通过将 **COBALT（CoDel 与 BLUE 混合主动队列管理）** 与 **8-Way 集合关联流哈希 + 稀疏流优先 DRR++ + 多级 DiffServ Tin 整形** 深度整合，同时解决缓冲膨胀（Bufferbloat）、无响应 UDP 洪泛与交互流延迟抖动。实现 CAKE 核心面临四处高难算法耦合：1）COBALT 双引擎协同：正常情况下运行 CoDel 状态机（包驻留时间 `sojourn >= target` 持续超过 `interval` 进入 `dropping` 态，丢包间隔按 `interval / sqrt(count)` 缩短，对支持 ECN 的包优先打 CE 标记而非丢弃；退出丢包态时采用平滑计数递减而非归零）；同时当队列满溢或持续高驻留且对方无视 ECN/丢包（如无响应 UDP 洪泛）时，BLUE 状态机按 `p_drop` 阶跃递增丢包概率（封顶 `1.0`）并在队列空闲时缓慢衰减，**无响应流直接强制丢包绝不因 ECN 标记而无限堆积**！2）稀疏流优先（Sparse Flow Boost）DRR++：新到达或刚从空闲恢复的流先进入 `NEW_FLOWS` 高优轮询队列获得一个量子（Quantum）的即时发送权，一旦其发完一个量子仍有积压则降级到 `OLD_FLOWS` 常规轮询队列，使 DNS/SSH/TCP-SYN/VoIP 等稀疏流零排队穿越满载大象流；3）8-Way Set-Associative 流哈希抗冲突：每条流映射到 `1024` 槽分为 `128` 组每组 `8` 路的关联桶，新流优先占空槽，8 路全满时驱逐当前队列长度最短或最旧槽位（减少普通哈希取模的流碰撞）；4）DiffServ 多 Tin（如 `Diffserv4`: Bulk/BestEffort/Video/Voice）层级带宽上限与借用：高优 Tin 未超自身阈值时优先出队，超限时降回普通优先级避免饿死 Bulk 流量。为路由器队列管理引擎交付可嵌入的零外部依赖 C++17 头文件与库接口（须以 `-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警编译）。规则：1）精确实现 COBALT（CoDel 驻留时间 `interval/sqrt(count)` + ECN 标记 + 平滑退避 + BLUE 无响应洪泛 `p_drop` 阶跃丢包）；2）实现 8-Way 集合关联流分桶与 `NEW_FLOWS`/`OLD_FLOWS` 稀疏流优先 DRR++ 出队调度；3）实现 `Diffserv4` 四层 Tin 带宽阈值配额与防饿死降级调度；4）提供确定性仿真测试验证稀疏交互流在大象流满载下极低延迟、ECN 标记与无响应洪泛触发 BLUE 丢包、8-Way 碰撞规避及 DiffServ Tin 配额防饿死。
+# CAKE-style Queue Management Core (`cake`)
+
+A zero-dependency, header-only C++17 implementation of the four coupled
+algorithms at the heart of the Linux CAKE qdisc:
+
+1. **COBALT** — a CoDel + BLUE hybrid active queue manager.
+2. **Sparse-flow-boost DRR++** — `NEW_FLOWS` / `OLD_FLOWS` deficit round-robin.
+3. **8-way set-associative flow hash** — 1024 slots in 128 sets of 8 ways.
+4. **Diffserv4 tins** — Bulk / BestEffort / Video / Voice quotas with
+   priority, capacity borrowing and anti-starvation refill.
+
+Everything lives under `include/cake/` and uses only the C++17 standard
+library. There is no heap requirement in the data path beyond the per-flow
+packet deques.
+
+## Layout
+
+| Header | Responsibility |
+| --- | --- |
+| `include/cake/types.hpp` | `Time` (ns), `Packet`, `Tin`, DSCP→tin mapping, splitmix hash, deterministic xorshift PRNG |
+| `include/cake/cobalt.hpp` | CoDel sojourn state machine, ECN marking/fallback, BLUE `p_drop` |
+| `include/cake/flow_scheduler.hpp` | 8-way flow table + `NEW_FLOWS`/`OLD_FLOWS` DRR++ |
+| `include/cake/cake.hpp` | Four-tin `CakeQdisc` with per-window byte quotas |
+| `tests/cake_tests.cpp` | Deterministic simulation tests (56 checks) |
+
+## Building and testing
+
+The required strict flag set is enforced in both build systems:
+
+```sh
+make test
+# or
+cmake -S . -B build/cmake
+cmake --build build/cmake
+ctest --test-dir build/cmake --output-on-failure
+```
+
+Both compile with `-std=c++17 -Wall -Wextra -Wconversion -Werror` and the
+library additionally builds cleanly under
+`-Wpedantic -Wshadow -Wsign-conversion -Wold-style-cast`.
+
+## Minimal usage
+
+```cpp
+#include "cake/cake.hpp"
+
+cake::CakeQdisc qdisc;                 // default Diffserv4 weights
+
+cake::Packet p;
+p.flow_id = 1234;
+p.length  = 1500;
+p.enqueue_time = now_ns;
+p.dscp = 46;                           // EF -> Voice tin
+p.ecn_capable = true;
+qdisc.enqueue(p);
+
+cake::Packet out;
+if (qdisc.dequeue(now_ns, out)) {
+    // out.ce_marked is set when COBALT marks instead of drops.
+}
+```
+
+## Algorithm notes
+
+### COBALT (`cobalt.hpp`)
+
+- CoDel arms `first_above_time = now + interval` while head-packet sojourn is
+  at least `target`; crossing that timestamp enters the dropping state.
+- The inter-drop schedule follows the control law
+  `drop_next = now + interval / sqrt(count)`; overdue work is caught up in a
+  loop so the count rises under severe congestion.
+- ECN-capable packets are CE marked instead of dropped. A configurable number
+  of consecutive ineffective marks (`ecn_fallback_threshold`) latches ECN off,
+  after which the flow is force-dropped so an unresponsive ECN flood cannot
+  accumulate behind marks forever.
+- Leaving the dropping state decrements `count` smoothly rather than
+  resetting it, preserving ramp-up history.
+- BLUE keeps a Q16 `p_drop` (`kBlueFloor`..`kBlueCeil == 1.0`). Every hard
+  tail drop adds `kBlueStep`, enqueue applies the probability before the hard
+  cap, and an idle tin decays it by `kBlueDecay`.
+
+### DRR++ and the flow table (`flow_scheduler.hpp`)
+
+- A flow id is splitmix-hashed to one of 128 sets and placed in a free way;
+  full sets evict the shortest-queue flow, ties broken by oldest insertion.
+- New and idle-recovering flows enter `NEW_FLOWS`, receive one quantum and
+  are served ahead of `OLD_FLOWS`. Exhausting the quantum while backlogged
+  demotes them; `OLD_FLOWS` use standard DRR credit rotation.
+
+### Diffserv4 tins (`cake.hpp`)
+
+- Tins are visited Voice → Video → BestEffort → Bulk while they hold backlog
+  and quota, so high-priority traffic leads and may borrow idle capacity.
+- When every backlogged tin is capped, all quotas refill together. A tin that
+  exceeded its weight is therefore rotated back into the shared pool, keeping
+  Bulk traffic starvation-free.
+
+## Determinism
+
+All tests use fixed PRNG seeds and a manually advanced nanosecond clock; no
+wall-clock time or global randomness is used, so runs are bit-for-bit
+reproducible.
