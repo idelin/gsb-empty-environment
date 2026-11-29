@@ -1,1 +1,105 @@
-Ray 通过去中心化的 Ownership（所有权）模型管理海量分布式对象：创建任务（Task）的 Worker 成为该任务输出 `ObjectRef` 的唯一 Owner，负责维护分布式引用计数（Local Ref、Submitted Task Ref、Nested Object Ref 与 Borrowed Ref）、对象位置目录以及对象在节点宕机丢失时的血缘重算（Lineage Reconstruction）。实现分布式所有权引擎有四处极易出错的耦合边界：1）借用协议（Borrowing Protocol）防悬空回收：当 Owner 把 `ObjectRef X` 传给远程 Worker B，而 B 又将 `X` 嵌套封装进另一个对象 `Y` 或继续转交 Worker C 时，Owner 绝不可在 B 结束前因本地引用归零而释放 `X`——必须通过 `Borrowed` 计数与返回时的 `ContainedInOwned` 借用链传递，直到所有借用者均归还或释放嵌套载体 `Y` 后，Owner 才触发 `X` 的真正垃圾回收；2）血缘保留与级联驱逐：只要对象处于活跃引用中，Owner 必须保留其生成任务规格（TaskSpec）及递归输入依赖的血缘引用（Lineage Ref），但血缘存储本身受全局字节预算上限限制，超限时按 FIFO 裁剪最老非必要血缘（并明确标记该对象不可再重算）；3）节点宕机触发最小 DAG 重算：当存储对象 `O` 的所有副本节点全部失联时，Owner 向上遍历血缘 DAG，跳过副本仍存活的中间节点，仅按拓扑顺序重新调度缺失子图的最小任务集合（并校验每任务 `max_retries` 次数限制，若某任务已标记不可确定性重算或血缘已裁剪则向等待方传播 `ObjectLostError`）；4）Owner 自身宕机：若对象 Owner 节点失联，所有依赖该对象的下游任务立即可感知 `OwnerDiedError` 并按依赖传播。为分布式计算引擎交付可导入的零外部依赖 Go Ray 风格对象所有权与血缘重算包。规则：1）实现完整分布式引用计数状态机（Local/Submitted/Borrowed/Nested/Lineage 五类引用精确增减与归零 GC）；2）实现多节点对象目录、主存容量限制溢写标记与节点失联时的副本清理；3）实现最小缺失血缘 DAG 重算规划与调度模拟（跳过存活中间对象、强制重试上限、血缘预算裁剪与 `OwnerDiedError` 传播）；4）提供多节点模拟测试覆盖多层嵌套借用防提前 GC、节点故障跳过存活中间态精准重算、血缘预算裁剪报错及 Owner 失联传播。
+# Ray-style Distributed Object Ownership
+
+`prescreen.local/ps-6a65956d3f` is a zero-dependency Go package that simulates
+Ray's decentralized ownership model in one process. It models multiple nodes,
+object replicas, owner-side reference counting, nested borrowing, lineage
+retention, node failures, and minimal DAG reconstruction.
+
+## Reference state machine
+
+Each object has one owner and five independent reference classes:
+
+| Ref | Meaning |
+| --- | --- |
+| `Local` | Processes on the owner node hold the object. |
+| `Submitted` | An in-flight task has the object as an argument. |
+| `Borrowed` | A remote node currently holds a borrowed ref. |
+| `Nested` | A borrower embedded the ref in an object it owns. |
+| `Lineage` | A dependent output retains the input's lineage for replay. |
+
+The object is collected exactly when `Local + Submitted + Borrowed + Nested +
+Lineage == 0`. Collection removes directory replicas, releases nested-out links,
+and recursively releases lineage refs, so collecting a leaf output can cascade
+through a whole inactive lineage chain.
+
+## Borrowing protocol
+
+```go
+token, _ := e.Borrow("X", "node-b")       // Borrowed++
+_ = e.ForwardBorrow(token, "node-c")      // transfer without changing count
+token, _ = e.Borrow("X", "node-b")
+_ = e.NestBorrow(token, "Y")              // Borrowed--, Nested++
+_ = e.ReleaseCarrier("Y")                 // Nested--, possibly collect X
+```
+
+`NestBorrow` requires the carrier object to be owned by the borrower. The
+borrower's `ContainedInOwned` chain is recorded, so multi-level nesting
+`X -> Y -> Z` keeps `X` alive until `Z` releases `Y` and `Y` releases `X`.
+`FailNode` releases local refs and borrowed refs held by the failed node;
+forwarded borrows remain owned by the new borrower.
+
+## Lineage and reconstruction
+
+`SubmitTask` creates the output objects, takes `Submitted` refs on every input
+occurrence, and registers a retained `TaskSpec` with one `Lineage` ref per
+distinct input. `FinishTask` materializes outputs and releases `Submitted` refs.
+
+Lineage is charged against a global byte budget:
+
+```go
+e := ownership.NewEngine(ownership.WithLineageBudget(1 << 20))
+_ = e.PinLineage("hot-output") // essential entries are skipped by FIFO eviction
+```
+
+When the budget is exceeded, the oldest unpinned entry is evicted, its lineage
+refs are released, and its outputs are marked `LineageTrimmed` and
+non-recomputable. A later reconstruction attempt returns an `ObjectLostError`
+with cause `lineage_trimmed`.
+
+`FailNode` removes replicas from the dead node, marks owner-death objects
+fatal, and (by default) plans recovery for objects whose owner is still alive:
+
+```go
+report, _ := e.FailNode("node-c")
+plan := report.Plans["C"]
+result, _ := e.ExecutePlan(plan, "node-d")
+```
+
+The planner walks lineage upward and skips intermediate objects that still have
+a live replica. Tasks are executed in topological order. Each replay consumes
+one `MaxRetries` slot; zero means no replay, and a negative value means
+unlimited. Non-deterministic tasks, exhausted retries, missing lineage, and
+owner death all produce `ObjectLostError`/`OwnerDiedError` values that are
+propagated to waiting tasks.
+
+## Failure semantics
+
+- Losing a replica on one node does not lose an object while another replica
+  survives.
+- Losing all replicas of an object with a live owner marks it lost and enables
+  lineage planning.
+- Losing the owner of an object makes all replicas unusable and immediately
+  fails pending downstream tasks with `OwnerDiedError`; the error propagates
+  through outputs to further dependents.
+- Memory-overflow replicas are marked `Spilled` and do not consume resident
+  node memory. `SpillObject` frees resident memory explicitly.
+
+## Tests
+
+The multi-node simulation suite covers:
+
+- exact five-class refcount transitions and zero-ref GC;
+- multi-level nested borrowing that must not collect early;
+- directory capacity overflow, spill marking, and replica cleanup;
+- FIFO lineage budget eviction with pinned entries and cascade collection;
+- recovery that skips live intermediate objects and replays only the minimal
+  missing task subgraph in topological order;
+- retry exhaustion, non-deterministic replay rejection, and waiting-task error
+  propagation;
+- object-owner and task-owner death propagation.
+
+Run:
+
+```sh
+go test -race ./...
+```
