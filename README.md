@@ -1,1 +1,114 @@
-CockroachDB 等分布式 NewSQL 存储层将全局有序键空间切分为连续不重叠的 `Range([StartKey, EndKey))`，由每 Range 唯一的 **Leaseholder（租约持有者）** 提供线性一致读而无需走 Raft 共识，并通过 **Closed Timestamp（封闭时间戳）** 允许 Follower 副本在本地直接服务稍微滞后的只读查询（Follower Reads）。其中三项并发不变量一旦写错就会导致读写幻象或双主脑裂：1）**租约时间防重叠（Expiration-based & Epoch-based Lease）**：新副本申请接管租约时，其租约起始时间 `Start` 必须严格满足 `NewLease.Start >= PrevLease.Expiration`（或同节点续约），绝不可允许两个不同副本的租约区间 `[Start, Expiration)` 存在哪怕 1 纳秒重叠；在租约转移（Transfer）期间，旧 Leaseholder 必须先阻塞新写并等待所有在途写入时间戳落盘确认后才移交；2）**Range 原子分裂（Split）与合并（Merge）**：`Split(splitKey)` 必须校验 `StartKey < splitKey < EndKey`，将原 Range 原子拆为 `[StartKey, splitKey)` 与 `[splitKey, EndKey)`，并把原 Range 的当前租约、已提交多版本数据与 `ClosedTimestamp` 精确继承至右侧新 Range（绝不可让右侧新 Range 丢失租约或允许已封闭时间戳倒退！）；`Merge(left, right)` 必须校验 `left.EndKey == right.StartKey` 且两 Range 副本集完全一致，合并后的 `ClosedTimestamp` 须取 `min(left.ClosedTs, right.ClosedTs)` 以防破坏追随者读承诺！3）**Closed Timestamp 写阻断与追随者读守卫**：一旦 Leaseholder 向 Follower 广播承诺 `ClosedTimestamp = T_c`，Leaseholder 自身后续任何新写入都必须强制分配严格大于 `T_c` 的时间戳（`ts > T_c`，否则推高写时间戳或报错！），确保任意 Follower 收到 `readTs <= T_c` 且本地已应用日志覆盖 `T_c` 时可以直接无锁返回强一致历史快照！为分布式存储引擎交付可导入的零外部依赖 Go Range 租约、分裂合并与 Closed Timestamp 追随者读引擎包。规则：1）维护全局有序 Range 路由表（基于键区间二分查找，强制全局无缝隙无重叠覆盖 `[MinKey, MaxKey)`）；2）实现严格不重叠租约状态机（支持获取、续约、平滑 Transfer 及过期抢占，拒绝任何跨副本时间重叠）；3）实现原子 `Split(splitKey)` 与 `Merge(leftId, rightId)`（精确校验副本集一致性、键相邻性、MVCC 数据切分/合并与 `ClosedTimestamp` 继承/取小不变量）；4）实现 `ClosedTimestamp` 推进、写时间戳强制 `ts > T_c` 守卫以及 Follower 本地历史快照读（若 `readTs > follower.ClosedTs` 自动返回 `ErrRedirectToLeaseholder` 指示路由回租约持有者！）。验收覆盖跨副本租约重叠拦截、连续分裂+合并保持全局键空间无缝无重叠、分裂继承 `ClosedTimestamp` 与合并取最小值防脏读、写请求试图写入 `<= ClosedTs` 被自动推高/阻断以及 Follower 读越界重定向。
+# rangelease
+
+零外部依赖的 Go 内存引擎，用于演示分布式 NewSQL 存储层中的 Range
+路由、严格不重叠租约、原子 Split/Merge、Closed Timestamp 写栅栏与
+Follower Read 守卫。模块路径为 `prescreen.local/ps-b109b6af36`，包名为
+`rangelease`。
+
+## 快速开始
+
+```go
+import (
+	"errors"
+	"fmt"
+
+	"prescreen.local/ps-b109b6af36"
+)
+
+e := rangelease.NewEngine("n1", "n2", "n3") // 初始 Range 覆盖 [MinKey,MaxKey)
+
+_, _ = e.AcquireLease(1, "n1", 0, 1000)    // 半开区间 [Start, Expiration)
+_, _ = e.Write(1, "n1", "k", []byte("v1"), 10)
+_, _ = e.AdvanceClosedTimestamp(1, "n1", 20)
+
+v, ok, err := e.FollowerRead(1, "n2", "k", 20)
+fmt.Println(string(v), ok, err) // v1 true <nil>
+
+_, _, err = e.FollowerRead(1, "n2", "k", 21)
+fmt.Println(errors.Is(err, rangelease.ErrRedirectToLeaseholder)) // true
+
+left, right, _ := e.Split(1, "m") // [MinKey,m) / [m,MaxKey)
+_, _ = e.AdvanceClosedTimestamp(left.ID, "n1", 30)
+_, _ = e.AdvanceClosedTimestamp(right.ID, "n1", 50)
+merged, _ := e.Merge(left.ID, right.ID)
+fmt.Println(merged.ClosedTS) // 30: Merge 取 min
+```
+
+## 核心不变量
+
+- **全局路由表**：Range 始终按 `StartKey` 有序、无重叠、无缝隙，并且精确覆盖
+  `[MinKey, MaxKey)`。所有查找使用二分搜索；Split/Merge 在提交前验证整张表。
+- **租约防重叠**：不同副本的新租约必须满足
+  `NewLease.Start >= PrevLease.Expiration`。区间是半开的，因此相等时边界可以
+  紧邻但不能重叠。同一副本可在旧租约内续约；`TransferLease` 在交接点截断旧
+  租约并安装新租约，二者不重叠。`TakeoverLease` 仅允许在旧租约过期后接管。
+- **Transfer 写栅栏**：所有写、租约变更和结构变更由同一把引擎锁串行化。因此
+  Transfer 获得锁时，之前所有写已经完成并进入 MVCC；Transfer 持锁期间新写
+  无法进入，租约切换后才释放。
+- **原子 Split**：`StartKey < splitKey < EndKey` 被严格校验。右侧新 Range
+  获得原 Range 的租约副本、对应前缀的 MVCC 历史、完全相同的
+  `ClosedTimestamp`、副本集和 Follower 进度。路由表、数据和右侧 ID 在同一次
+  加锁中提交。
+- **原子 Merge**：要求 `left.EndKey == right.StartKey`、路由表中物理相邻、
+  副本集完全相同。MVCC 历史合并，`ClosedTimestamp` 取
+  `min(left.ClosedTs, right.ClosedTs)`，Follower 本地进度也按保守值合并。
+  若两侧租约持有人不同，则拒绝合并，避免合成一个无法安全表达的租约。
+- **写时间戳栅栏**：一旦 `ClosedTS = Tc`，默认写入 `ts <= Tc` 会被推高到
+  `Tc+1`，并通过返回值告知实际时间戳；`WriteStrict` 或
+  `WriteOptions{RejectBelowClosed:true}` 返回
+  `ErrWriteBelowClosedTimestamp`。实际写入时间戳还必须位于当前租约内。
+- **Follower Read 守卫**：Follower 仅在
+  `readTs <= local.ClosedTS` 且 `readTs <= local.AppliedTS` 时读取本地 MVCC
+  历史快照。任一条件不满足都会返回 `ErrRedirectToLeaseholder`，调用方应回
+  租约持有者读取。
+
+## 主要 API
+
+```go
+func NewEngine(replicas ...ReplicaID) *Engine
+func NewEngineWithReplicas(replicas []ReplicaID) *Engine
+
+func (e *Engine) Ranges() []Range
+func (e *Engine) Range(id RangeID) (Range, error)
+func (e *Engine) FindRange(key Key) (Range, error)
+func (e *Engine) FindRangeID(key Key) (RangeID, error)
+func (e *Engine) Validate() error
+
+func (e *Engine) AcquireLease(id RangeID, replica ReplicaID, start, expiration Timestamp) (Lease, error)
+func (e *Engine) AcquireEpochLease(id RangeID, replica ReplicaID, start, expiration Timestamp, epoch uint64) (Lease, error)
+func (e *Engine) RenewLease(id RangeID, replica ReplicaID, now, expiration Timestamp) (Lease, error)
+func (e *Engine) TransferLease(id RangeID, from, to ReplicaID, at, expiration Timestamp) (Lease, error)
+func (e *Engine) TakeoverLease(id RangeID, replica ReplicaID, now, expiration Timestamp) (Lease, error)
+func (e *Engine) Leaseholder(id RangeID) (ReplicaID, bool, error)
+
+func (e *Engine) Split(id RangeID, splitKey Key) (Range, Range, error)
+func (e *Engine) SplitAt(splitKey Key) (Range, Range, error)
+func (e *Engine) Merge(leftID, rightID RangeID) (Range, error)
+
+func (e *Engine) Write(id RangeID, replica ReplicaID, key Key, value []byte, ts Timestamp) (Timestamp, error)
+func (e *Engine) WriteStrict(id RangeID, replica ReplicaID, key Key, value []byte, ts Timestamp) (Timestamp, error)
+func (e *Engine) Delete(id RangeID, replica ReplicaID, key Key, ts Timestamp) (Timestamp, error)
+func (e *Engine) Put(key Key, value []byte, ts Timestamp) (Timestamp, error)
+
+func (e *Engine) AdvanceClosedTimestamp(id RangeID, replica ReplicaID, ts Timestamp) (Timestamp, error)
+func (e *Engine) Read(id RangeID, replica ReplicaID, key Key, readTs Timestamp) ([]byte, bool, error)
+func (e *Engine) FollowerRead(id RangeID, replica ReplicaID, key Key, readTs Timestamp) ([]byte, bool, error)
+func (e *Engine) ReadKey(key Key, replica ReplicaID, readTs Timestamp) ([]byte, bool, error)
+```
+
+`Timestamp` 是非负逻辑纳秒 `int64`。`Key` 是字符串别名，按 Go 字符串的字节
+字典序排序。为保持键空间可比较，配置域为 `[MinKey, MaxKey)`，其中
+`MinKey == ""`、`MaxKey == "\xff"`。
+
+## 验证
+
+```sh
+go test ./...
+go test -race ./...
+go vet ./...
+```
+
+测试覆盖跨副本租约重叠、并发接管单赢家、Transfer 写栅栏、连续
+Split/Merge 路由完整性、Split 的租约/MVCC/ClosedTimestamp 继承、Merge 取
+最小 ClosedTimestamp、写时间戳推高与严格阻断、Follower 历史快照读和越界
+重定向。
