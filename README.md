@@ -1,7 +1,70 @@
-媒体上传安全网关与浏览器前置图像过滤模块在接收不可信 WebP 图像前，需要对其 RIFF 容器边界、`VP8X` 扩展标志、`ANMF` 嵌套子块、奇数尺寸对齐填充及 `VP8 `/`VP8L` 帧头执行静态安全审计，阻断攻击者在 `riff_size` 末尾拼接 HTML/ZIP/PE 构造 Polyglot 隐藏载荷、利用 32 位 Chunk 尺寸回绕触发解析器越界读、在奇偶对齐填充字节或伪造 `VP8X` 标志下走私隐蔽元数据，或通过超大画布维度发动解码器像素炸弹攻击。请在当前仓库中实现一个可嵌入的 C++17 静态库（仅提供头文件与库接口，零第三方依赖，`-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警编译）：
+# webp_guard
 
-1. **RIFF/WEBP 顶层边界、32 位尺寸防回绕与奇偶填充防藏毒核验**：校验 12 字节容器头（FourCC `"RIFF"`、小端 `uint32_t riff_size`、FourCC `"WEBP"`），强制 `riff_size >= 4` 且 `8ULL + riff_size == file_size`（严格阻断 `riff_size` 小于实际文件长度的尾部 Polyglot 走私载荷）；顺序遍历全部顶层 Chunk（4 字节 FourCC + `uint32_le chunk_size` + 载荷 + 当 `chunk_size & 1` 时的 1 字节对齐填充），强制 `chunk_size` 无 32/64 位加法回绕、不越出 `file_size`，所有奇数尺寸 Chunk 的末尾对齐填充字节必须严格为 `0x00`（阻断填充字节隐蔽通道），且全部 Chunk 精准消费至文件末尾。
-2. **`VP8X` 扩展标志一致性、画布像素炸弹与 `ANIM`/`ANMF` 嵌套边界审计**：强制首 Chunk 必须为 `"VP8 "`、`"VP8L"` 或 `"VP8X"`，简单格式（首块为 `"VP8 "` 或 `"VP8L"`）后严禁出现任何额外 Chunk；首块为 `"VP8X"` 时核验 `chunk_size == 10`、第 0 字节保留位（bits `7, 6, 0`）及字节 `1..3` 保留字段全零，解码 24 位小端 `canvas_width_minus_1` 与 `canvas_height_minus_1`，强制 `1 <= W, H <= policy.max_dim` 且 `uint64_t(W) * H <= policy.max_pixels`；严格核验 `VP8X` 标志位（`ICCP bit 5`、`ALPH bit 4`、`EXIF bit 3`、`XMP bit 2`、`ANIM bit 1`）与后续实际出现的 Chunk 精确双向一致（阻断标志位关闭却夹带 `EXIF`/`XMP`/`ICCP` 走私，以及重复声明单值块）；启用 `ANIM` 时校验 `ANIM`（`chunk_size == 6`）与全部 `ANMF` 块（16 字节帧头：帧矩形 `[frame_x, frame_x + frame_w)` 与 `[frame_y, frame_y + frame_h)` 不得越出 `VP8X` 画布边界，递归校验 `ANMF` 内嵌子块奇偶零填充且仅允许可选 `ALPH` 后接单条 `VP8 ` 或 `VP8L`）。
-3. **`VP8 `/`VP8L` 码流头维度交叉核验与 `ALPH`/私有块走私拦截**：解析 `VP8 ` 关键帧 10 字节头（3 字节帧标签要求 `frame_type == 0`、`show_frame == 1`，3 字节同步码精确为 `0x9D 0x01 0x2A`，小端 14 位宽/高）与 `VP8L` 5 字节头（首字节 `0x2F`、低 28 位解码 `width-1`/`height-1`、bit 28 `alpha_is_used`、高 3 位 `version_number == 0`），强制非动画模式下帧头宽高与 `VP8X` 画布精确一致、动画模式下与对应 `ANMF` 帧宽高精确一致；当存在 `ALPH` 块时校验首字节控制字段（压缩方式仅允许 `0` 未压缩或 `1` 无损、高 2 位保留位全零），未压缩 `ALPH` 载荷长度须精确等于 `W * H`；按严格策略拦截任何未知私有 FourCC 块夹带的隐藏载荷。
+面向媒体上传安全网关与浏览器前置图像过滤模块的 **WebP 静态安全审计库**。
+在不实际解码像素的前提下，对不可信 WebP 的 RIFF 容器与帧头做边界、标志与
+维度核验，阻断 Polyglot 尾部走私、Chunk 尺寸回绕越界读、奇偶填充隐蔽通道、
+伪造 `VP8X` 标志夹带元数据以及超大画布像素炸弹等攻击。
 
-交付头文件、源码、构建配置与单元测试，覆盖合法 `VP8 `、`VP8L` 及带 `ALPH`/`ANIM`/`ANMF` 的 `VP8X` WebP 全量通过、`riff_size < file_size` 尾部拼接隐藏载荷、Chunk `chunk_size` 32 位回绕、奇数尺寸 Chunk 填充字节非零藏毒、`VP8X` 未置位 `EXIF` 却夹带 `EXIF` 块、`ANMF` 帧矩形越出画布边界、`VP8L` 帧头宽高与 `VP8X` 失配，以及超大画布触发像素炸弹等攻防场景。
+- 语言标准：C++17，仅依赖 C++ 标准库，零第三方依赖。
+- 交付形态：静态库 `libwebp_guard.a` 与公共头文件，可直接嵌入宿主进程。
+- 编译要求：`-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警。
+
+## 目录结构
+
+- `include/webp_guard/webp_guard.hpp`：公共 API、策略与错误码定义。
+- `src/webp_guard.cpp`：审计实现。
+- `tests/webp_guard_test.cpp`：攻防场景单元测试（无外部测试框架）。
+- `CMakeLists.txt`：静态库与测试目标构建配置。
+
+## 公共接口
+
+```cpp
+#include "webp_guard/webp_guard.hpp"
+
+webp_guard::Policy policy;          // 使用默认阈值，或按需覆盖
+policy.max_dim   = 16383;           // 单边长上限
+policy.max_pixels = 16383ULL * 16383ULL;  // 总像素上限（像素炸弹阈值）
+policy.reject_unknown_chunks = true;      // 严格拦截未知私有 FourCC
+
+webp_guard::Result r = webp_guard::audit(file_bytes, file_size, policy);
+if (!r.ok) {
+    // r.code 为机器可读错误码，r.offset 为首个违规字节偏移，r.message 为说明
+}
+// r.width / r.height 为核验后的画布维度，r.animated / r.alpha / r.frame_count
+// 为审计得到的容器级属性。
+```
+
+`audit` 同时提供 `std::vector<uint8_t>` 重载；`error_code_name` 返回错误码的
+稳定字符串名，便于日志与告警聚合。
+
+## 审计要点
+
+1. **容器边界与防回绕**：校验 12 字节 `RIFF`/`riff_size`/`WEBP` 头，强制
+   `riff_size >= 4` 且 `8 + riff_size == file_size`，从根上阻断 `riff_size`
+   小于实际长度的尾部 Polyglot 载荷；逐 Chunk 以 64 位运算核验
+   `8 + chunk_size` 不回绕、不越界，并精准消费至文件末尾。
+2. **奇偶填充防藏毒**：任何奇数尺寸 Chunk 的 1 字节对齐填充必须存在且严格
+   为 `0x00`，包括顶层 Chunk 与 `ANMF` 内嵌子块。
+3. **VP8X 标志双向一致**：核验保留位/保留字节全零、画布边长与总像素阈值；
+   `ICCP/ALPH/EXIF/XMP/ANIM` 标志与实际 Chunk 精确双向匹配，单值块禁止重复，
+   并强制标准 Chunk 顺序。
+4. **ANIM/ANMF 嵌套边界**：`ANIM` 固定 6 字节；每个 `ANMF` 校验 16 字节帧头、
+   帧矩形不得越出画布，子块仅允许可选 `ALPH` 后接单条 `VP8 `/`VP8L`，且
+   递归执行尺寸与零填充核验。
+5. **帧头维度交叉核验**：`VP8 ` 关键帧头（关键帧、`show_frame=1`、同步码
+   `9D 01 2A`、14 位宽高）与 `VP8L` 5 字节头（签名 `0x2F`、版本号为 0、
+   28 位宽高）解码出的维度必须与 `VP8X` 画布或所属 `ANMF` 帧矩形精确一致。
+6. **ALPH 与私有块拦截**：校验 `ALPH` 控制字段保留位与压缩方式（仅 0/1），
+   未压缩载荷长度须等于 `W * H`；默认拒绝任何未知 FourCC 私有块。
+
+## 构建与测试
+
+```sh
+cmake -S . -B build
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
+
+测试覆盖合法 `VP8 `/`VP8L` 与带 `ALPH`/`ANIM`/`ANMF` 的 `VP8X` 全量通过，
+以及 `riff_size < file_size` 尾部拼接、`chunk_size` 回绕/越界、奇数填充非零、
+标志位夹带 `EXIF`、`ANMF` 帧越界、`VP8L` 维度失配、像素炸弹等攻防场景。

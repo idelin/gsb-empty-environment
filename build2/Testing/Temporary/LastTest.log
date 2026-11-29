@@ -1,0 +1,19 @@
+Start testing: Nov 30 06:39 CST
+----------------------------------------------------------
+1/1 Testing: webp_guard_test
+1/1 Test: webp_guard_test
+Command: "/Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28eVLQfr74Q/workspace/build2/webp_guard_test"
+Directory: /Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28eVLQfr74Q/workspace/build2
+"webp_guard_test" start time: Nov 30 06:39 CST
+Output:
+----------------------------------------------------------
+all 48 checks passed
+<end of output>
+Test time =   0.00 sec
+----------------------------------------------------------
+Test Passed.
+"webp_guard_test" end time: Nov 30 06:39 CST
+"webp_guard_test" time elapsed: 00:00:00
+----------------------------------------------------------
+
+End testing: Nov 30 06:39 CST

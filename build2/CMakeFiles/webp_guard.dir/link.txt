@@ -1,0 +1,2 @@
+/Library/Developer/CommandLineTools/usr/bin/ar qc libwebp_guard.a CMakeFiles/webp_guard.dir/src/webp_guard.cpp.o
+/Library/Developer/CommandLineTools/usr/bin/ranlib libwebp_guard.a
