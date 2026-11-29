@@ -1,1 +1,138 @@
-LLM 推理服务（vLLM 风格）通过 PagedAttention 把连续逻辑 KV 缓存切分为固定 Token 数（如 `block_size=16`）的物理显存块，并叠加 Automatic Prefix Caching（APC，按前序完整块的内容哈希链复用共享系统提示词 KV 块）与 Beam Search/并行采样时的写时复制（CoW）。高并发 Continuous Batching 下有四处极易触发显存泄漏或死锁：1）前缀哈希链与 LRU 驱逐表（Evictor）：只有已写满 `block_size` 的完整块才可按 `hash(parent_block_hash, token_ids[0..B-1])` 登记到前缀缓存；当块的所有活跃序列引用计数（`ref_count`）归零时，不立即销毁而是放回 LRU 驱逐池保留其前缀哈希以便新请求零计算命中，仅当空闲块不足时才按 LRU 顺序真正驱逐最久未用的 0 引用块；2）写时复制（Copy-on-Write）与并发分叉：对 `ref_count > 1` 的最后一个未满块追加新 Token 时，必须分配新物理块、触发 `CopyBlock(src, dst)` 映射指令并递减原块引用计数，绝不可原地污染共享该块的其他序列或并行采样分支；3）高水位抢占（Swap vs Recompute）防死锁：Decode 步进时，所有正在运行的序列每步都需要新槽位；若空闲块 + 可驱逐前缀块仍不足以满足当前最高优序列的下一 Token 分配，调度器必须按**后到先抢占（LIFO / 最低优先级）**驱逐其他运行中序列：在 `SWAP` 模式下将整组序列（SequenceGroup，如同一请求下的全部 Beam 分支必须原子同进同退！）换出到 CPU Swap 块池并释放 GPU 块，在 `RECOMPUTE` 模式下直接释放 GPU 块并将序列退回 Waiting 队列（已生成 Token 拼回待重算 Prompt）；若连单个最老序列自身所需块数超过整个 GPU 块池容量则立即报错终止防活锁！4）Chunked Prefill 与 Token 预算（`max_num_batched_tokens`）联合排期：在同一推理步内先保障运行中 Decode 序列的块分配，再用剩余 Token 预算按块切分接纳 Waiting 队列的 Prefill。为大模型推理引擎交付可导入的零外部依赖 Go PagedAttention KV 块管理与 Continuous Batching 调度包。规则：1）实现 GPU/CPU 双池物理块管理器、完整块前缀哈希链缓存、0 引用 LRU 驱逐池与 CoW 分叉拷贝指令生成；2）实现 SequenceGroup 原子调度器（支持 Chunked Prefill、Decode、`SWAP` 与 `RECOMPUTE` 抢占恢复，严格保证物理块守恒：`allocated + free + evictable == total_blocks`）；3）强制单序列超全池容量防活锁拦截与 `SwapIn` 优先于新请求接纳防饿死；4）提供高强度模拟测试验证前缀缓存跨请求命中、CoW 隔离、高水位原子 Swap/Recompute 抢占恢复及每步物理块严格守恒。
+# PagedAttention KV Block Manager & Continuous Batching Scheduler
+
+零外部依赖的 Go 包，覆盖 vLLM 风格 PagedAttention 的核心块管理与 Continuous Batching 调度：
+
+- GPU/CPU 双物理块池，块状态为 `allocated + free + evictable == total`。
+- 仅完整块进入 APC 前缀缓存，键为 `hash(parent_hash, block_tokens)`。
+- 0 引用完整块进入 LRU 驱逐池；只有空闲块不足时才真正回收最久未用块。
+- 对共享未满块追加 Token 时自动 CoW，返回 `CopyGPUToGPU` 指令并递减源块引用。
+- `SequenceGroup` 原子调度；Beam 分支的 Swap/Recompute 抢占整组同进同退。
+- `SWAP` 使用 CPU Swap 池，组内共享 GPU 块在 CPU 侧去重并带引用计数，恢复时不放大物理占用。
+- `RECOMPUTE` 把已生成 Token 拼回 Prompt、释放 GPU 块并放入高优先 Waiting 队列。
+- Decode 优先使用 Token 预算，剩余预算按块对齐执行 Chunked Prefill。
+- SwapIn 优先于新请求接纳；高水位按最低优先级、同优先级后到先抢占。
+- 单序列或原子组超过 GPU 池容量时立即返回容量错误，避免活锁。
+
+## 快速开始
+
+```go
+cfg := pagedattention.DefaultConfig()
+cfg.BlockSize = 16
+cfg.NumGPUBlocks = 256
+cfg.NumCPUBlocks = 256
+cfg.MaxNumBatchedTokens = 2048
+cfg.PreemptionMode = pagedattention.PreemptSwap
+
+sched, err := pagedattention.NewScheduler(cfg)
+if err != nil {
+    panic(err)
+}
+
+group, err := sched.AddRequest(pagedattention.Request{
+    ID:           "req-1",
+    Prompt:       []pagedattention.TokenID{1, 2, 3, 4, 5},
+    NumBeams:     2,
+    MaxNewTokens: 32,
+    Priority:     10,
+})
+_ = group
+_ = err
+
+for {
+    batch, err := sched.Step()
+    if err != nil {
+        panic(err)
+    }
+    // batch.Prefill / batch.Decode / batch.CopyOps 为模型执行侧的工作项。
+    // batch.Preemptions / batch.SwapIns / batch.Finished 为调度事件。
+    stats := sched.Stats()
+    if stats.Waiting == 0 && stats.Running == 0 && stats.Swapped == 0 {
+        break
+    }
+}
+```
+
+`Step` 在本包内完成确定性的模拟 Token 推进：优先使用 `Request.ForcedTokens`，
+否则按序列 ID 与生成位置产生确定的模拟 Token。它适合引擎仿真、容量规划和
+调度回归测试；真实推理引擎可使用 `ForcedTokens` 注入模型已选出的 Token。
+
+## 物理块与前缀缓存
+
+```go
+mgr, _ := pagedattention.NewBlockManager(cfg)
+table := mgr.NewBlockTable()
+
+// 只有累积到 block_size 的完整块才会登记前缀哈希。
+copies, err := mgr.AppendTokens(table, []pagedattention.TokenID{1, 2, 3, 4})
+
+// 前缀命中不计入计算 Token，只增加物理块引用。
+matched, err := mgr.AttachPrefix(mgr.NewBlockTable(), promptTokens)
+hit := mgr.PrefixHit(promptTokens)
+```
+
+块生命周期：
+
+1. 新分配块为 `allocated`，`ref_count > 0`。
+2. 完整且可缓存的块在最后一个引用释放后转为 `evictable`，留在 LRU。
+3. `evictable` 块被前缀命中时重新转为 `allocated`，不搬运 KV。
+4. 空闲块不足时从 LRU 头部驱逐 `evictable` 块并转为 `free`。
+5. 未满块或非 canonical 重复块在引用归零后直接转为 `free`。
+
+每次导出操作后均可调用 `mgr.CheckInvariant()` / `sched.CheckInvariant()` 校验
+引用、LRU、前缀键和池计数。`Stats()` 中的 `GPU.Allocated + GPU.Free +
+GPU.Evictable == GPU.Total` 始终成立。
+
+## CoW
+
+```go
+base := mgr.NewBlockTable()
+mgr.AppendTokens(base, tokens)      // 最后一个块未满
+fork, _ := mgr.ForkTable(base)      // 两条序列共享物理块
+ops, _ := mgr.AppendTokens(base, []pagedattention.TokenID{next})
+// ops 包含 CopyGPUToGPU{Src, Dst, Tokens}
+// fork 的 KV 内容保持不变，base 使用新的私有块。
+```
+
+CoW 只在 `ref_count > 1` 且需要改写最后一个未满块时触发。最后一个块已满时，
+直接在链尾分配新块，不复制旧块。
+
+## 调度与抢占
+
+`SequenceGroup.Priority` 越大优先级越高。调度顺序为：
+
+1. 运行中且 Prefill 已完成的组执行 Decode，先保障其新 Token 块。
+2. 若空闲块 + 可驱逐前缀块不足，按最低优先级、同优先级最新到达（LIFO）选择
+   整组受害者。
+3. Swap 模式将整组放入 CPU 池；Recompute 模式释放 GPU 块并把输出拼回 Prompt。
+4. 尝试恢复 Swapped 组。
+5. 运行中的 Chunked Prefill 使用剩余 Token 预算。
+6. 存在未恢复 Swapped 组，或本步刚完成 SwapIn 时，不再接纳新请求；否则按
+   resume 优先、优先级和 FCFS 接纳 Waiting 组。
+
+Chunked Prefill 在 Prompt 尚未结束时向下对齐到 `block_size`，因此
+`max_num_batched_tokens` 小于一个完整块时不会接纳新的非完整 Prompt 分片；
+完整前缀命中不消耗 Token 预算。
+
+## 容量错误
+
+- `ErrSequenceTooLarge`：Prompt + MaxNewTokens 或当前序列本身超过 GPU 池。
+- `ErrGroupTooLarge`：原子 Beam 组超过 GPU 池。Recompute 模式使用保守上界，
+  因为分支输出不同且共享前缀可能已被驱逐，重算后不能依赖跨分支共享。
+- `ErrSwapCapacity`：CPU Swap 池不足以原子换出整组；调度步会报错而非部分换出。
+- `ErrCapacityExceeded` / `OutOfMemoryError`：底层池无法满足分配。
+
+## 测试
+
+```bash
+go test ./...
+go test -race ./...
+```
+
+测试覆盖：
+
+- 前缀哈希链、完整块登记、跨请求零计算命中、LRU 只驱逐 0 引用块。
+- CoW 内容隔离与 CopyBlock 指令。
+- CPU Swap 往返、Beam 组共享块去重、CPU 容量不足时原子失败。
+- 高水位 Beam 组整体 Swap、SwapIn 先于新请求、Recompute 拼回 Prompt 与恢复。
+- Decode 优先预算、块对齐 Chunked Prefill。
+- 随机并发请求下双模式每步块守恒、最终静默与恢复路径。
