@@ -1,1 +1,75 @@
-强制访问控制策略构建与加载门禁需要一套可嵌入安全加固系统的 C++17 核验库，在向内核加载 SELinux 二进制策略（policy.30–policy.33）前，对其 AVTAB 规则、Neverallow 禁止断言与域转换提权路径执行静态核验。仅提供头文件与库接口，零第三方依赖，在 -std=c++17 -Wall -Wextra -Wconversion -Werror 下零告警编译。核心要求：1）按小端序解析 SELinux 二进制策略载荷（校验魔数 0xf97cff8c、策略标识 "SE Linux"、版本号 30–33、配置标志与边界防截断），完整解码 Object Classes 与 Common Permissions 符号表、Types 与 Type Attributes（含 ebitmap 位图展开 Attribute 至具体 Type 集合）、角色与用户表、核心 AVTAB（支持 AVTAB_ALLOWED=0x0001、AVTAB_AUDITDENY=0x0004、AVTAB_TYPE_TRANSITION=0x0010、AVTAB_XPERMS_ALLOWED=0x0100 的 256-bit ioctl 扩展权限位图，及 cond_list 条件布尔真/假分支）与 filename_trans 表；2）在完整展开 Type Attribute 与条件布尔配置（支持指定布尔值或全分支最坏情况分析）后，针对调用方传入的 neverallow(src_types, tgt_types, class, perms) 断言集合，逐一核验所有有效 AVTAB_ALLOWED 与 AVTAB_XPERMS_ALLOWED 规则，精准检出直接授权、借 Attribute 继承展开以及隐藏在条件布尔分支中的 neverallow 违规与高危内核控制权限（如 security:setenforce、security:load_policy、process:ptrace）放行；3）基于 process:transition、file:entrypoint、file:execute 与 AVTAB_TYPE_TRANSITION 构建有向域转换图，从指定非特权域（如 untrusted_app/httpd_t）执行多跳可达性分析，检出非法到达受保护特权域（如 init_t/kernel_t）的域转换提权路径，以及起点域同时拥有 entrypoint 文件写权限（file:write）导致的间接代码注入提权。提供自包含单元测试，覆盖合法 policy.33 载荷解析、Attribute 展开触发 neverallow 违规检出、条件布尔分支隐藏放行识别、多跳域转换提权与可写 entrypoint 注入拦截及非法魔数/截断载荷防御场景。
+# SELinux 二进制策略加载门禁核验库
+
+纯头文件 C++17 库，用于在加载 SELinux 二进制策略（policy.30–policy.33）前做静态核验。无第三方依赖，核心接口位于 `include/selinux_guard/selinux_policy_guard.hpp`。
+
+## 能力
+
+- 校验 20 字节策略头：魔数 `0xf97cff8c`、`"SE Linux"` 标识、版本 30–33、已知配置位与边界。
+- 解码 Object Classes、Common Permissions、Types、Type Attributes、Roles、Users、Booleans、AVTAB、条件规则和 `filename_trans`。
+- 展开 ebitmap 与嵌套 Type Attribute，将规则中的源/目标 Attribute 还原为具体 Type 集合。
+- 对 `AVTAB_ALLOWED`、`AVTAB_AUDITDENY`、`AVTAB_TYPE_TRANSITION`、`AVTAB_XPERMS_ALLOWED`（256-bit ioctl 位图）执行边界安全解析。
+- 按指定布尔值或“所有条件分支都视为可达”的最坏情况分析 neverallow 断言，报告直接授权、Attribute 继承和条件分支隐藏放行。
+- 默认检查 `security:setenforce`、`security:load_policy`、`process:ptrace` 的高危放行。
+- 基于 `process:transition`、`file:entrypoint`、`file:execute` 与类型转换规则构建多跳域转换图，检出到达受保护域的非授权路径，以及起点域可写路径 entrypoint 文件的代码注入风险。
+
+## 构建与测试
+
+```sh
+cmake -S . -B "$TMPDIR/selinux-guard-build" \
+  -DCMAKE_CXX_COMPILER=/Library/Developer/CommandLineTools/usr/bin/clang++
+cmake --build "$TMPDIR/selinux-guard-build" --parallel
+ctest --test-dir "$TMPDIR/selinux-guard-build" --output-on-failure
+```
+
+库目标使用 `-std=c++17 -Wall -Wextra -Wconversion -Werror`。测试为单文件自包含程序，不依赖外部 SELinux 工具或测试框架。
+
+## 使用示例
+
+```cpp
+#include "selinux_guard/selinux_policy_guard.hpp"
+
+using namespace selinux_guard;
+
+auto parsed = Policy::parse(ByteView(policy_bytes));
+if (!parsed) {
+    // parsed.error().describe()
+    return;
+}
+const Policy& policy = parsed.value();
+
+NeverallowAssertion assertion{
+    {"untrusted_app"}, {"init_t"}, "security", {"setenforce"}};
+
+PolicyVerifier verifier(policy, BooleanConfiguration::worst_case());
+NeverallowReport neverallow = verifier.check_neverallows({assertion});
+HighRiskReport high_risk = verifier.check_high_risk();
+DomainReport domains = verifier.analyze_domain_transitions(
+    {"untrusted_app"}, {"init_t", "kernel_t"});
+```
+
+`BooleanConfiguration` 提供三种模式：
+
+- `policy_default`：使用策略内布尔默认状态。
+- `explicit_values({{"hidden_grant", true}})`：覆盖指定布尔值，未指定项回退到策略默认值。
+- `worst_case()`：真/假分支均参与核验，适合加载前保守门禁。
+
+## 边界与语义
+
+- 所有整数按小端序读取；每个字符串、表项、AVTAB 记录、条件表达式和位图均在读取前检查剩余长度与数量上限。
+- 类权限值同时兼容 0 基与 1 基编码；常规权限映射到 AVTAB 的 32-bit 掩码。
+- `neverallow` 的 `"ioctl"`、`"xperm"`、`"*"` 会同时检查扩展权限；也可用 `"xperm:<driver>:<bit>"` 精确限定。
+- 域转换边只有同时具备 `process:transition`、`file:entrypoint`、`file:execute` 证据时才会进入图，避免仅凭转换声明产生误报。
+- 条件分支的保守模式不会把"分支当前不可达"当作安全前提。
+- MLS sensitivity/category 元数据不属于 TE/AVTAB 核验所需字段；本核心加载器要求扩展 MLS 表为空，避免将未核验数据误认为已通过门禁。
+
+## 测试覆盖
+
+测试构造 policy.33 二进制载荷，并覆盖：
+
+- policy.30–policy.33 合法头与完整符号表解析；
+- Attribute 展开触发的 neverallow 违规；
+- 条件布尔真/假分支隐藏放行与 worst-case 分析；
+- 256-bit xperm 规则、高危控制权限放行；
+- 多跳 `untrusted_app -> helper_t -> init_t` 提权路径；
+- 起点域可写 `init_exec_t` 导致的 entrypoint 注入；
+- 非法魔数、非法标识、版本越界、未知配置位、异常表计数、逐段截断和尾随数据。
