@@ -1,7 +1,138 @@
-服务器裸金属固件安全治理平台与云平台安全启动审核引擎在放行 UEFI ACPI 固件表快照前，需要对其 APEI（ACPI Platform Error Interfaces）相关二进制表 `BERT`、`HEST` 与 `EINJ` 的结构校验和、物理内存地址区间及硬件错误注入指令面执行静态安全核验，阻断恶意或畸形固件表通过 `EINJ` `WRITE_REGISTER` 指令在 OS 运行期构造任意物理内存/SMRAM 写入原语、通过 `BERT`/`GHES` 错误区指针越界覆盖常规系统 RAM，或利用 `Generic Error Status Block` 整数回绕触发内核 APEI 解析器越界读。请在当前仓库中实现一个可嵌入的 C++17 静态库（仅提供头文件与库接口，零第三方依赖，`-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警编译）：
+# APEI Static Security Verifier (`apei_audit`)
 
-1. **ACPI 36 字节通用表头、8 位字节和校验与 `BERT`/`HEST`/`EINJ` 二进制边界核验**：解析传入的 ACPI 表二进制快照（`BERT`、`HEST`、`EINJ`）及平台 UEFI/E820 物理内存映射表；对每张表校验 36 字节标准头（4 字节签名、`uint32_le Length >= 36` 且精确等于表字节流长度、无 32 位回绕），计算全表全部字节的无符号 8 位累加和并强制 `sum % 256 == 0`（拦截篡改表字段或尾部隐藏字节）；分别精确解析 `BERT`（48 字节：`BootErrorRegionLength`、`BootErrorRegion`）、`HEST`（40 字节头 + `ErrorSourceCount` 条变长错误源描述符，支持 `IA-32 MCE (0)`、`Corrected MC (1)`、`NMI (2)`、`GHES (9)` 与 `GHESv2 (10)`，强制描述符精确消费至表尾无截断）以及 `EINJ`（48 字节头：`HeaderSize == 48`、`InjectionFlags`、`Reserved[3] == 0`、`InjectionEntryCount` 条 32 字节指令条目，校验 `48 + count * 32 == Length`）。
-2. **ACPI `GAS` (Generic Address Structure) 解析与 `EINJ` 非授权物理写入面拦截**：严格解析 12 字节 `GAS`（`AddressSpaceID`：`0=SystemMemory`、`1=SystemIO`、`2=PCIConfig`、`10=PCC`；`BitWidth`、`BitOffset`、`AccessSize` `1..4`、`64 位 Address`），校验访问宽度自然对齐、无 64 位地址回绕且不越出地址空间边界；逐条审计 `EINJ` 32 字节指令条目（`InjectionAction`、`Instruction`、`Flags`、`Reserved == 0`、`GAS RegisterRegion`、`Value`、`Mask`），重点拦截所有写操作指令（`WRITE_REGISTER (2)`、`WRITE_REGISTER_VALUE (3)`）及其目标 `RegisterRegion`：结合 E820 内存图与受保护物理区清单（`E820_RAM` 常规内核内存、SMRAM/TSEG、TPM CRB、安全控制器 MMIO），严厉拦截指向 `E820_RAM`、SMRAM 或非白名单物理寄存器的任意写指令，并在生产禁注入策略下拦截包含 `EXECUTE_OPERATION (4)` 或高危内存/PCIe 错误注入类型的未授权 `EINJ` 表。
-3. **`BERT`/`GHES` 物理错误缓冲区隔离与 `Generic Error Status Block` 防回绕核验**：核验 `BERT.BootErrorRegion`（长度 `BootErrorRegionLength`）及所有 `HEST` `GHES`/`GHESv2` 的 `ErrorStatusAddress` 与 `ReadAckRegister`：强制全部物理错误日志缓冲区必须完整落于 UEFI `ACPI_NVS` 或 `Reserved` 内存区间内（严厉阻断指向 `E820_RAM`、SMRAM 或未映射空洞），且所有 `BERT`/`GHES` 错误缓冲区之间以及与受保护物理区之间两两零字节重叠；当调用方提供 `BERT` 错误区物理快照字节时，进一步解析 20 字节 `Generic Error Status Block` 头（`BlockStatus`、`RawDataOffset`、`RawDataLength`、`DataLength`、`ErrorSeverity <= 3`），强制 `20ULL + DataLength <= BootErrorRegionLength`、`RawDataOffset == 0 || (RawDataOffset >= 20ULL + DataLength && RawDataOffset + RawDataLength <= BootErrorRegionLength)`（无 32/64 位回绕及数据区重叠）。
+An embeddable, dependency-free C++17 static library that performs static
+security verification of ACPI Platform Error Interface (APEI) table snapshots:
+`BERT`, `HEST` and `EINJ`. It is intended for bare-metal firmware governance
+platforms and cloud secure-boot audit engines that must validate firmware
+tables before they are allowed into the OS.
 
-交付头文件、源码、构建配置与单元测试，覆盖合法 `BERT`+`HEST (GHES/GHESv2)`+受控 `EINJ`（校验和有效、缓冲区位于 `ACPI_NVS` 且写指令仅限白名单固件寄存器）全量通过、ACPI 表字节篡改触发 8 位校验和失配、`EINJ` `WRITE_REGISTER_VALUE` 越权指向 `E820_RAM` 或 SMRAM、`BERT.BootErrorRegion` 指向常规 RAM 或与 `GHES` 缓冲区重叠、`HEST` 错误源描述符截断越界，以及 `Generic Error Status Block` `RawDataOffset` 与常规错误数据区重叠或回绕等系统安全场景。
+The verifier never allocates through exceptions across its API and only relies
+on the C++17 standard library.
+
+## Threat model
+
+The library blocks the following firmware-table attack classes:
+
+- `EINJ` `WRITE_REGISTER` / `WRITE_REGISTER_VALUE` instructions that build an
+  arbitrary physical-memory or SMRAM write primitive at OS runtime.
+- `BERT` / GHES error-region pointers that escape into ordinary system RAM,
+  SMRAM/TPM/controller MMIO or unmapped holes and could overwrite kernel data.
+- Integer wrap-around in the 20-byte Generic Error Status Block that would
+  drive an in-kernel APEI parser into out-of-bounds reads.
+- Tampered table bytes or hidden trailing bytes via the ACPI 8-bit checksum
+  and exact `Length`/buffer-size equality.
+
+## Public interface
+
+Everything lives in the `apei::` namespace, declared in
+[`include/apei_audit/apei_audit.h`](include/apei_audit/apei_audit.h):
+
+- `acpi_checksum(span)` — unsigned 8-bit additive checksum over every byte.
+- `audit_bert(...)`, `audit_hest(...)`, `audit_einj(...)` — per-table audits.
+- `audit_apei(TableSet, PlatformMap, AuditPolicy)` — combined audit that also
+  enforces pairwise zero-overlap isolation between all error buffers and the
+  protected physical regions.
+- `audit_generic_error_status_block(...)` — GESB header / data / raw-data
+  wrap-around checks against the containing error-region length.
+
+Inputs are passed as `apei::Span<const uint8_t>` (a local C++17 replacement
+for `std::span`). Each call returns an `AuditResult` containing typed
+`Finding` objects (`Severity`, `FindingCode`, table name, message, offset).
+
+## What is verified
+
+### Common ACPI header and checksum
+
+- 36-byte header presence and 4-byte signature match.
+- `uint32_le Length >= 36`, exactly equal to the snapshot byte count, with
+  32/64-bit arithmetic overflow checks (no hidden or truncated bytes).
+- Whole-table unsigned 8-bit sum must equal `0 mod 256`.
+
+### BERT
+
+- Fixed 48-byte layout: `BootErrorRegionLength` (u32 LE) +
+  `BootErrorRegion` (u64 LE physical address).
+- The region must be fully contained in `ACPI_NVS` or `Reserved` memory.
+
+### HEST
+
+- 40-byte header carrying `ErrorSourceCount`.
+- Variable-length descriptors for IA-32 MCE (0), Corrected MC (1), NMI (2),
+  GHES (9) and GHESv2 (10). Descriptor `Type`/`Length` headers drive parsing;
+  unsupported types and truncated or undersized descriptors are rejected and
+  the descriptors must consume the table exactly.
+- GHES/GHESv2 `ErrorStatusAddress`, `ReadAckRegister` and the GHESv2 data
+  queue are parsed as 12-byte GAS structures and checked for safe placement.
+
+### EINJ
+
+- 48-byte header: `HeaderSize == 48`, `InjectionFlags`, `Reserved[3] == 0`,
+  `InjectionEntryCount`, with `48 + count * entry_size == Length`.
+- Compact 32-byte entries (default audit profile) and ACPI 6.x 40-byte entries
+  with an explicit 64-bit `Mask` are both supported via
+  `AuditPolicy::einj_entry_size`.
+- Write instructions (`WRITE_REGISTER = 2`, `WRITE_REGISTER_VALUE = 3`) are
+  authorized only against the firmware register whitelist. Writes into
+  `E820_RAM`, SMRAM/TSEG, TPM CRB, security-controller MMIO, non-whitelisted
+  I/O/PCI/PCC registers or unmapped holes are rejected.
+- The production default (`allow_error_injection = false`) blocks privileged
+  `SET_ERROR_TYPE_WITH_ADDRESS` / `EXECUTE_OPERATION` actions and high-risk
+  memory / PCIe error-type requests.
+
+### Generic Address Structure (GAS)
+
+- Known `AddressSpaceID` (SystemMemory 0, SystemIO 1, PCIConfig 2, PCC 10).
+- `AccessSize` in `1..4`, byte-aligned `BitWidth`/`BitOffset` within 64 bits.
+- Natural access alignment, 64-bit no-wrap access range and address-space
+  boundaries (16-bit I/O space, 32-bit PCI config space).
+
+### Generic Error Status Block
+
+- 20-byte header with `ErrorSeverity <= 3`.
+- `20 + DataLength <= region_length`.
+- `RawDataOffset == 0` (then `RawDataLength` must be zero), otherwise
+  `RawDataOffset >= 20 + DataLength` and
+  `RawDataOffset + RawDataLength <= region_length`, with explicit overflow
+  checks so no data-area overlap or wrap-around is possible.
+
+## Building
+
+The project compiles cleanly under
+`-std=c++17 -Wall -Wextra -Wconversion -Wsign-conversion -Werror`.
+
+CMake (produces `libapei_audit.a` plus the test binary):
+
+```sh
+cmake -S . -B build
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
+
+On hosts whose `/usr/bin/ar` shim is unavailable (no active Xcode selection),
+point CMake at the real Command Line Tools archiver:
+
+```sh
+cmake -S . -B build \
+  -DCMAKE_AR=/Library/Developer/CommandLineTools/usr/bin/ar \
+  -DCMAKE_RANLIB=/Library/Developer/CommandLineTools/usr/bin/ranlib
+```
+
+Makefile fallback (uses only `clang++`, no archiver shim):
+
+```sh
+make test
+```
+
+## Embedding
+
+Add `include/` to the include path and link `libapei_audit.a`. Construct a
+`PlatformMap` describing E820/UEFI memory, protected regions and the firmware
+register whitelist, then call the audit entry points and inspect
+`AuditResult::ok()` / `AuditResult::findings`.
+
+## Layout note
+
+This verifier implements the fixed-size audit profile stated in its
+requirements (48-byte BERT, 40-byte HEST header, 32-byte compact EINJ
+entries). Wire offsets are centralized as named constants in the public header
+so a platform can adapt them if a different ACPI revision profile is needed.
