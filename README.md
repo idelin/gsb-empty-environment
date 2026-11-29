@@ -1,7 +1,97 @@
-网络取证平台与 IDS/IPS 离线流量回放网关在导入不可信 PCAPNG 抓包文件前，需要对其多 Section 端序切换、块首尾双长度字段、Option TLV 选项链及 `IDB`/`EPB` 跨块元数据执行静态安全审计，阻断攻击者构造块首与块尾 `Block Total Length` 不一致触发前向/后向解析分歧、在选项 4 字节对齐填充区或 `opt_endofopt` 之后夹带隐蔽走私载荷、伪造越界 `CapturedLen`/`Interface ID` 导致回放器堆越界读，或篡改抓包载荷绕过 `epb_hash` 摘要校验。请在当前仓库中实现一个可嵌入的 C++17 静态库（仅提供头文件与库接口，零第三方依赖，自行实现 SHA-256，`-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警编译）：
+# pcapng_audit
 
-1. **多 Section 端序检测、首尾双 `Block Total Length` 守恒与 `SHB` 节长核验**：顺序解析 PCAPNG 块流，强制首个块为 `SHB (0x0A0D0D0A)`；每遇到新的 `SHB` 即依据块内偏移 `8` 处的 `Byte-Order Magic`（`0x1A2B3C4D` 为小端、`0x4D3C2B1A` 为大端，其余值拒绝）切换当前 Section 后续所有块的字节序；对每个块强制核验 `Block Total Length >= 12`、4 字节对齐、无 32/64 位回绕、不越出输入流，且**块首 4 字节长度与块尾 4 字节重复长度精确相等**；校验 `SHB` `Major == 1`、`Minor == 0`，当 `Section Length != 0xFFFFFFFFFFFFFFFF` 时核验其精确等于下一 `SHB`（或 EOF）前全部非 `SHB` 块总字节数。
-2. **Option TLV 链边界、对齐零填充防藏毒与 `opt_endofopt` 严格终止审计**：对 `SHB`、`IDB (0x00000001)`、`EPB (0x00000006)`、`ISB (0x00000005)` 及 `NRB (0x00000004)` 块尾部选项区解析 `(opt_code, opt_length, opt_value, pad)` 序列；核验 `4 + aligned4(opt_length)` 无溢出且严格落于选项区剩余长度内，强制每个选项 `1..3` 字节的 4 字节对齐填充位全部为 `0x00`（阻断填充区隐蔽通道注入）；强制选项区非空时必须以 `opt_endofopt (code == 0, length == 0)` 精确收尾且其后零剩余字节（阻断 `opt_endofopt` 之后藏匿未解析载荷或 `code == 0` 携带非零长度）；拦截同块内重复声明的单值选项（如 `if_tsresol`、`if_snaplen`）。
-3. **`IDB`/`EPB` 跨块一致性、`SnapLen` 约束与 `epb_hash` SHA-256 完整性审计**：按 Section 独立维护 `IDB` 接口表（校验 `Reserved == 0`、`SnapLen`、`if_tsresol` 选项）；对每条 `EPB` 核验 `Interface ID < section_interfaces.size()`（阻断 `IDB` 缺失或越界接口号）、`Captured Packet Length <= Original Packet Length`、当 `IDB.SnapLen != 0` 时 `Captured Packet Length <= IDB.SnapLen`、载荷 4 字节对齐填充字节全零，且载荷与选项区精准填满 `Block Total Length`；当 `EPB` 携带 `epb_hash (opt_code == 3)` 且首字节算法标识为 SHA-256（`0x04`）时，核验选项长度为 `33` 字节并自行计算捕获载荷 SHA-256 进行逐字节比对，精准拦截流量载荷篡改。
+面向网络取证平台与 IDS/IPS 离线流量回放网关的 **PCAPNG 不可信抓包静态安全审计库**。
+纯 C++17、零第三方依赖（SHA-256 自行实现，FIPS 180-4），以静态库方式嵌入。
 
-交付头文件、源码、构建配置与单元测试，覆盖合法多 Section（含小端+大端混合、`IDB`、`EPB` 及 `epb_hash` SHA-256）PCAPNG 全量通过、块首尾长度不等双视图篡改、`SHB` `Section Length` 与实际不符、选项填充字节非零藏毒、`opt_endofopt` 后残留隐藏字节、`EPB` `Interface ID` 越界与 `CapturedLen > SnapLen`，以及 `EPB` 载荷篡改触发 `epb_hash` SHA-256 失配等攻防场景。
+## 目录结构
+
+```
+include/pcapng_audit/
+  pcapng_audit.hpp   公开 API、错误码、统计与接口元数据结构
+  sha256.hpp         自实现 SHA-256（流式 update/finish + 一次性 hash）
+src/
+  pcapng_audit.cpp   块流/端序/选项链/IDB/EPB/epb_hash 审计实现
+  sha256.cpp         SHA-256 实现
+tests/
+  test_pcapng_audit.cpp  零依赖微型测试框架与 PCAPNG 构造器
+  test_cases.inc         全部攻防测试用例
+CMakeLists.txt
+```
+
+## 构建与测试
+
+```sh
+cmake -S . -B build
+cmake --build build          # -Wall -Wextra -Wconversion -Werror
+ctest --test-dir build
+```
+
+产物为静态库 `libpcapng_audit.a` 与测试可执行文件 `pcapng_audit_tests`。
+本仓库 CI 同时以 `-Wpedantic -Wshadow -Wsign-conversion` 额外验证，全部零告警。
+
+## 公开 API
+
+```cpp
+#include "pcapng_audit/pcapng_audit.hpp"
+
+pcapng_audit::AuditReport r =
+    pcapng_audit::audit(bytes.data(), bytes.size());
+if (!r.ok) {
+    // r.error            机器可读错误码（见下）
+    // r.error_offset     首个违规字节偏移（尽力定位）
+    // r.block_index / r.section_index
+    // r.message          人类可读描述
+}
+// r.counters: sections / interfaces / shb/idb/epb/isb/nrb/unknown blocks /
+//             epb_hash_verified
+```
+
+## 审计规则
+
+### 1. 多 Section、端序与双长度守恒
+- 强制首个块为 `SHB (0x0A0D0D0A)`，否则 `FirstBlockNotShb`。
+- 每个 `SHB` 依据偏移 8 的 Byte-Order Magic 切换当前 Section 端序：
+  `0x1A2B3C4D` 小端、`0x4D3C2B1A` 大端，其余值 `BadByteOrderMagic`；
+  端序切换对该 Section 后续所有块即时生效，支持小端/大端混合文件。
+- 每个块核验 `Block Total Length >= 12`、32 位对齐、不越出输入流，
+  且**块首长度与块尾重复长度精确相等**（`BlockLengthMismatch`），
+  所有偏移计算使用 `size_t/uint64_t` 防止 32/64 位回绕。
+- `SHB` 版本必须为 `Major=1, Minor=0`；`Section Length` 非
+  `0xFFFFFFFFFFFFFFFF` 时，延迟到下一个 `SHB` 或 EOF，
+  核验其精确等于该 Section 全部非 `SHB` 块字节总和。
+
+### 2. Option TLV 链与防藏毒
+- 对 `SHB/IDB/EPB/ISB/NRB` 尾部选项区按
+  `(code, length, value, pad)` 解析，`4 + aligned4(length)` 必须
+  无溢出且严格落于选项区内（`OptionOutOfBounds`）。
+- 每个选项 1–3 字节对齐填充必须全 `0x00`（`OptionPaddingNonZero`），
+  阻断填充区隐蔽通道；`NRB` 记录链使用同一填充规则。
+- 非空选项区必须以 `opt_endofopt(0,0)` 精确收尾且其后零剩余字节：
+  `code==0 且 length!=0` 报 `EndOfOptWithNonZeroLength`，
+  收尾后仍有字节报 `TrailingBytesAfterEndOfOpt`，
+  缺少终止符报 `MissingEndOfOptions`。
+- 按 PCAPNG 规范的“Multiple allowed? no”选项表拦截同块重复单值选项
+  （如 `if_tsresol(9)`、`if_name(2)`、`epb_flags(4)`、ISB 计数器等），
+  本地用途码（MSB=1）不做单值约束。
+
+### 3. IDB/EPB 跨块一致性与 epb_hash
+- 每个 Section 独立维护接口表；`IDB` 核验 `Reserved==0`，记录
+  `SnapLen` 与 `if_tsresol`。
+- `EPB` 核验 `Interface ID` 必须存在对应 `IDB`（`BadInterfaceId`）、
+  `CapturedLen <= OriginalLen`、`IDB.SnapLen!=0` 时
+  `CapturedLen <= SnapLen`（`CapturedExceedsSnapLen`）、
+  载荷对齐填充全零，且载荷与选项区精准填满 `Block Total Length`。
+- `epb_hash(code=3)` 首字节算法标识为 SHA-256（`0x04`）时，强制选项
+  长度为 33 字节，对**捕获载荷**（不含填充）自行计算 SHA-256 并逐字节
+  比对：长度不符 `EpbHashBadLength`，摘要不符 `EpbHashMismatch`。
+  其它算法标识仅做结构校验并放行（前向兼容）。
+
+## 测试覆盖（25 个用例）
+
+- 合法多 Section：小端+大端混合、`IDB/EPB/ISB/NRB`、SHA-256 `epb_hash` 全通过。
+- SHA-256 NIST 向量、跨填充块边界（60 字节）与流式/一次性一致性。
+- 首尾长度不等双视图篡改、块过小/未对齐/越界、坏 BOM、坏版本号。
+- `Section Length` 精确匹配与不符、选项填充非零、`opt_endofopt` 后藏字节、
+  `opt_endofopt` 非零长度、重复单值选项。
+- `Interface ID` 越界、`CapturedLen > SnapLen/OriginalLen`、载荷填充非零、
+  载荷篡改触发 SHA-256 失配、`epb_hash` 长度非法、`IDB.Reserved!=0`。
