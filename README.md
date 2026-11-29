@@ -1,7 +1,79 @@
-Linux 主机安全基线治理平台与内核审计策略审核模块在通过 `NETLINK_AUDIT` 向内核下发二进制审计规则集前，需要对序列化后的 `struct audit_rule_data` 规则列表执行静态二进制边界与语义合规核验，防止畸形规则触发内核字符串切片越界、防止攻击者或误配置运维通过前置 `AUDIT_NEVER` 规则、滥用 `AUDIT_FILTER_EXCLUDE` 过滤表或遗漏架构条件（`AUDIT_ARCH`）静默旁路对 `execve`/`init_module`/`ptrace`/`bpf` 等高危特权系统调用的强制安全审计。请在当前仓库中实现一个可嵌入的 C++17 静态库（仅提供头文件与库接口，零第三方依赖，`-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警编译）：
+# audit_guard — 内核审计规则静态核验库
 
-1. **`audit_rule_data` 二进制线格式边界、位图与字符串切片防越界核验**：按 Linux 内核 `include/uapi/linux/audit.h` 精确解析小端固定头（`uint32_t flags`、`uint32_t action`、`uint32_t field_count`、`uint32_t mask[64]`、`uint32_t fields[64]`、`uint32_t values[64]`、`uint32_t fieldflags[64]`、`uint32_t buflen`）及紧随其后的变长字符串缓冲 `buf[buflen]`；强制单条记录总字节数精确等于 `1040 + buflen`（无 32/64 位回绕）、`field_count <= 64`、未使用的 `fields`/`values`/`fieldflags` 槽位 `[field_count..63]` 全零；校验 `flags` 仅允许合法过滤列表（`AUDIT_FILTER_USER=0`、`TASK=1`、`EXIT=4`、`EXCLUDE=5`、`FS=6`）、`action` 仅允许 `AUDIT_NEVER (0)` 或 `AUDIT_ALWAYS (2)`；按 `fields[i]` 顺序对字符串型字段（`AUDIT_WATCH=105`、`AUDIT_DIR=107`、`AUDIT_EXE=112`、`AUDIT_FILTERKEY=210`、`AUDIT_SUBJ_USER=13`、`AUDIT_OBJ_USER=19` 等）从 `buf` 顺序消费 `values[i]` 字节，严厉拦截累加长度超出 `buflen`、剩余未消费隐藏尾部字节、内嵌 `NUL` 字符，以及路径字段中的 `..` 路径穿越或非绝对路径。
-2. **字段运算符合法性、系统调用位图解码与架构混淆旁路检测**：校验每条规则的 `fieldflags[i]` 属于合法比较掩码集合（`AUDIT_EQUAL`、`AUDIT_NOT_EQUAL`、`AUDIT_GREATER_THAN`、`AUDIT_LESS_THAN`、`AUDIT_GREATER_THAN_OR_EQUAL`、`AUDIT_LESS_THAN_OR_EQUAL`、`AUDIT_BIT_MASK`、`AUDIT_BIT_TEST`），阻断同一规则内相互矛盾或非法重复的互斥字段（如 `AUDIT_FILTER_EXCLUDE` 混入仅限 `EXIT` 表的 `AUDIT_WATCH`）；解码 `mask[64]`（共 `2048` 个系统调用位，第 `nr` 位位于 `mask[nr / 32] & (1U << (nr % 32))`），对所有绑定 `AUDIT_FILTER_EXIT` 且命中具体系统调用的规则，强制显式包含 `AUDIT_ARCH (11)` 架构条件（如 `AUDIT_ARCH_X86_64` 或 `AUDIT_ARCH_AARCH64`），严厉拦截缺失 `AUDIT_ARCH` 导致 32 位兼容 ABI 系统调用号混淆旁路的规则（`MISSING_ARCH_FILTER_BYPASS`）。
-3. **规则链首匹配遮蔽（Shadowing）与强制特权审计基线旁路核验**：完整模拟 Linux 内核审计规则评估语义（`AUDIT_FILTER_EXCLUDE` 优先于 `EXIT` 过滤事件类型；同过滤表内按先后顺序首条匹配生效）：结合调用方提供的强制监控基线（必须记录的系统调用号与架构对、必须保留的审计事件类型如 `AUDIT_SYSCALL`/`AUDIT_EXECVE`/`AUDIT_USER_AUTH`、以及禁止豁免的 `uid == 0` 特权主体），精准检出：(a) `AUDIT_FILTER_EXCLUDE` 规则屏蔽了任一强制保留审计事件类型（`MANDATORY_EVENT_EXCLUDED`）；(b) 较早出现的 `AUDIT_NEVER` 规则在目标架构与系统调用上条件更宽或等价，提前短路遮蔽了后续强制 `AUDIT_ALWAYS` 规则（`NEVER_RULE_SHADOWS_ALWAYS`）；(c) 基线要求监控的高危系统调用或特权路径在完整规则集下存在未被任何有效 `AUDIT_ALWAYS` 规则覆盖的盲区。
+面向 `NETLINK_AUDIT` 下发前的 `struct audit_rule_data` 二进制规则列表，
+提供线格式边界核验、语义合规核验与强制审计基线旁路分析。纯 C++17 静态库，
+零第三方依赖，使用 `-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警编译。
 
-交付头文件、源码、构建配置与单元测试，覆盖合法基线规则集（含合规 `AUDIT_ARCH`、有效 `mask` 位图、`AUDIT_DIR`/`AUDIT_FILTERKEY` 切片及无冲突 `EXIT`/`EXCLUDE` 规则）全量通过、`buflen` 长度截断或剩余未消费隐藏字节、字符串字段累加越界、`AUDIT_DIR` 含 `..` 路径穿越、`EXIT` 规则缺失 `AUDIT_ARCH` 引发架构混淆、前置 `AUDIT_NEVER` 短路遮蔽后续 `execve` `AUDIT_ALWAYS` 监控，以及 `AUDIT_FILTER_EXCLUDE` 屏蔽 `AUDIT_EXECVE` 事件等系统安全场景。
+## 目录结构
+
+- `include/audit_guard/audit_guard.h`：公共 API、内核常量、`Rule`/`Baseline`/`Violation` 模型
+- `src/wire_parser.cpp`：小端线格式解析、1040 字节固定头与变长 `buf` 边界、字符串切片消费
+- `src/semantic_checks.cpp`：运算符、过滤表兼容性、字段重复/冲突、`AUDIT_ARCH` 强制
+- `src/policy_analyzer.cpp`：EXCLUDE 事件屏蔽、首匹配 NEVER 遮蔽、基线覆盖盲区、root 豁免
+- `src/validator.cpp`：三阶段核验总入口 `validate_rule_blob`
+- `tests/`：自包含单元测试（30 个用例）与线格式构造器
+
+## 构建与测试
+
+```sh
+cmake -S . -B build
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
+
+产物为静态库 `libaudit_guard.a` 与测试可执行文件 `audit_guard_tests`。
+
+## 核验模型
+
+### 1. 线格式与字符串切片
+
+- 固定头按小端解析：`flags`、`action`、`field_count`、`mask[64]`、
+  `fields[64]`、`values[64]`、`fieldflags[64]`、`buflen`，记录总长必须精确
+  等于 `1040 + buflen`（`size_t` 运算，杜绝 32/64 位回绕）。
+- `field_count <= 64`，未使用槽位 `[field_count..63]` 必须全零。
+- `flags` 限定 `USER(0)/TASK(1)/EXIT(4)/EXCLUDE(5)/FS(6)`，
+  `action` 限定 `AUDIT_NEVER(0)/AUDIT_ALWAYS(2)`。
+- 字符串字段（`AUDIT_WATCH/DIR/EXE/FILTERKEY/SUBJ_*/OBJ_*`）按 `fields[i]`
+  顺序从 `buf` 消费 `values[i]` 字节：拦截累加越界（`STRING_OVERRUN`）、
+  未消费隐藏尾部（`HIDDEN_TRAILING_BYTES`）、内嵌 `NUL`（`EMBEDDED_NUL`）；
+  路径字段强制绝对路径并拦截 `..` 穿越分量。
+
+### 2. 运算符、位图与架构混淆
+
+- `fieldflags[i]` 限定 8 种合法比较掩码；字符串字段仅允许 `EQUAL/NOT_EQUAL`。
+- `mask[64]` 共 2048 个系统调用位，按 `mask[nr/32] & (1U << nr%32)` 解码。
+- `EXIT` 表中命中具体系统调用的规则强制包含 `AUDIT_ARCH`，缺失即报
+  `MISSING_ARCH_FILTER_BYPASS`，阻断 32 位兼容 ABI 系统调用号混淆。
+- `EXCLUDE` 表仅接受 `AUDIT_MSGTYPE` 且不得携带系统调用位图；
+  `AUDIT_WATCH/DIR/EXE` 仅限 `EXIT` 表；互斥字段重复报 `FIELD_CONFLICT`。
+
+### 3. 规则链首匹配与基线旁路
+
+- `AUDIT_FILTER_EXCLUDE` 优先于 `EXIT`：屏蔽强制保留事件类型报
+  `MANDATORY_EVENT_EXCLUDED`（支持 `EQUAL` 与 `BIT_MASK/BIT_TEST`）。
+- 同一 `EXIT` 表按顺序首条匹配生效：对基线每个 `(arch, syscall)` 目标模拟
+  `uid==0` 事件，前置 `AUDIT_NEVER` 短路报 `NEVER_RULE_SHADOWS_ALWAYS`；
+  无任何有效 `AUDIT_ALWAYS` 覆盖报 `BASELINE_SYSCALL_UNCOVERED`。
+- `forbid_root_exemption` 开启时，豁免 `uid==0` 的 NEVER 规则报
+  `ROOT_EXEMPTION_FORBIDDEN`；强制特权路径由 `mandatory_paths` 校验覆盖。
+
+## 嵌入方式
+
+```cpp
+#include "audit_guard/audit_guard.h"
+
+audit_guard::Baseline baseline;
+baseline.mandatory_syscalls = {
+    {audit_guard::AUDIT_ARCH_X86_64, 59},  // execve
+};
+baseline.mandatory_event_types = {audit_guard::AUDIT_EXECVE};
+baseline.forbid_root_exemption = true;
+
+auto result = audit_guard::validate_rule_blob(blob.data(), blob.size(),
+                                              baseline);
+if (!result.ok()) {
+  for (const auto& v : result.violations) {
+    // audit_guard::to_string(v.code)、v.rule_index、v.detail
+  }
+}
+```
