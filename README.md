@@ -1,7 +1,142 @@
-机密计算集群准入网关与 Intel SGX 飞地签发审核服务在放行 Enclave 的 1808 字节 `SIGSTRUCT` 与 304 字节 `EINITTOKEN` 前，需要对其二进制固定头、策略属性位与掩码（`ATTRIBUTES`/`ATTRIBUTEMASK`/`XFRM`）、`MRSIGNER`/`MRENCLAVE` 交叉绑定及 `EINITTOKEN` AES-128-CMAC 认证标签执行静态安全核验，阻断攻击者签发或放行启用 `DEBUG` 位的生产飞地、通过将 `ATTRIBUTEMASK` 中的 `DEBUG` 或 `PROVISIONKEY` 掩码位清零绕过策略约束、利用低 `ISVSVN` 实施版本回滚，或篡改 `EINITTOKEN` 使飞地以越权属性启动。请在当前仓库中实现一个可嵌入的 C++17 静态库（仅提供头文件与库接口，零第三方依赖，自行实现 SHA-256 与 AES-128-CMAC，`-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警编译）：
+# SGX SIGSTRUCT / EINITTOKEN 静态准入核验库
 
-1. **1808 字节 `SIGSTRUCT` 固定头、BCD 日期、版本防回滚与 `MRSIGNER` 核验**：严格校验输入长度精确为 `1808` 字节，按 Intel SDM 布局核验 `HEADER`（偏移 `0` 处 16 字节 `06 00 00 00 E1 00 00 00 00 00 01 00 00 00 00 00`）、`VENDOR`（`0x00000000` 或 `0x00008086`）、`HEADER2`（偏移 `128` 处 16 字节 `01 01 00 00 60 00 00 00 60 00 00 00 01 00 00 00`）、`EXPONENT == 3`、`MODULUS`（384 字节小端）最高位比特为 `1`（确保真实 RSA-3072 模数）、全部保留填充区全零、有效 BCD 编码 `DATE`（合法年月日），以及 `ISVPRODID` 匹配策略且 `ISVSVN >= policy.min_isvsvn`；自行计算 `MRSIGNER = SHA256(MODULUS)` 校验其落于授权签名者白名单，并按规范拼接签名覆盖域 `SIGSTRUCT[0..127] || SIGSTRUCT[900..1027]` 计算 SHA-256 供调用方核对。
-2. **`ATTRIBUTES`/`ATTRIBUTEMASK`、`MISCSELECT` 与 `XFRM` 越权策略审计**：解码 128 位 `ATTRIBUTES`（低 64 位 `FLAGS`：`INIT bit 0`、`DEBUG bit 1`、`MODE64BIT bit 2`、`PROVISIONKEY bit 4`、`EINITTOKENKEY bit 5`、`KSS bit 7`；高 64 位 `XFRM`）及对应 128 位 `ATTRIBUTEMASK`；生产策略下严格阻断 `FLAGS.DEBUG == 1`、`FLAGS.MODE64BIT == 0`、未经授权的 `PROVISIONKEY`/`EINITTOKENKEY` 置位以及保留未知标志位置位；严格审计掩码绕过——强制 `ATTRIBUTEMASK` 必须置位 `DEBUG`、`MODE64BIT`、`PROVISIONKEY`、`EINITTOKENKEY` 对应检查位（阻断通过清零掩码位放行任意运行态 `DEBUG` 飞地）；核验 `XFRM` 基线位 `XFRM & 0x3 == 0x3`（x87+SSE）、AVX-512 依赖位一致性（如 `opmask`/`ZMM_Hi256`/`Hi16_ZMM` 须伴随 AVX `bit 2` 置位）且无非法保留位。
-3. **304 字节 `EINITTOKEN` 交叉绑定与 AES-128-CMAC 验证**：解析 304 字节 `EINITTOKEN`，校验 `VALID == 1` 及全部保留区全零；强制核验 `EINITTOKEN.MRENCLAVE == SIGSTRUCT.ENCLAVEHASH`、`EINITTOKEN.MRSIGNER == SHA256(SIGSTRUCT.MODULUS)`、`(EINITTOKEN.ATTRIBUTES & SIGSTRUCT.ATTRIBUTEMASK) == (SIGSTRUCT.ATTRIBUTES & SIGSTRUCT.ATTRIBUTEMASK)`、`EINITTOKEN.ATTRIBUTES.DEBUG == 0` 且 `CPUSVNLE` 不低于策略最小平台 TCB 基线；使用自行实现的 RFC 4493 AES-128-CMAC 与调用方提供的 16 字节 `EINITTOKEN_KEY` 计算 `EINITTOKEN[0..287]` 的 16 字节 CMAC，并与偏移 `288..303` 的 `MAC` 字段逐字节精确比对。
+零第三方依赖的 C++17 静态库，用于机密计算集群准入网关和 Intel SGX 飞地签发审核服务。库只读取调用方提供的二进制数据，不分配动态内存（`Policy` 白名单除外），不修改输入。
 
-交付头文件、源码、构建配置与单元测试，覆盖合法生产级 `SIGSTRUCT` + 匹配 `EINITTOKEN`（有效 AES-128-CMAC）全量通过、`SIGSTRUCT` `HEADER`/`EXPONENT` 或保留区篡改、`ISVSVN` 回滚、`FLAGS.DEBUG == 1` 或 `ATTRIBUTEMASK.DEBUG == 0` 掩码绕过、`XFRM` 缺少 SSE 位或 AVX-512 依赖违规、`EINITTOKEN` `MRENCLAVE` 失配，以及 `EINITTOKEN` 单字节篡改触发 AES-128-CMAC 失配等系统安全场景。
+## 构建与测试
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+cmake --build build -j
+ctest --test-dir build --output-on-failure
+```
+
+库目标为 `sgx_verify`，接口头文件为 `include/sgx_verify/sgx_verify.h`。全部源文件以
+`-std=c++17 -Wall -Wextra -Wconversion -Werror` 编译。
+
+## 使用方法
+
+```cpp
+#include "sgx_verify/sgx_verify.h"
+
+sgxverify::Policy policy;
+policy.isv_prod_id = 42;
+policy.min_isvsvn = 7;
+policy.allowed_mrsigners.push_back(/* 允许的 SHA256(MODULUS) */);
+
+sgxverify::SigstructInfo sig_info;
+sgxverify::EinittokenInfo token_info;
+sgxverify::Result result = sgxverify::verify_launch(
+    sigstruct_bytes,    // std::array<uint8_t, 1808>
+    einittoken_bytes,   // std::array<uint8_t, 304>
+    policy,
+    einittoken_key,     // std::array<uint8_t, 16>
+    sig_info, token_info);
+```
+
+`result.ok()` 为真时，`sig_info.signed_hash` 是规范签名覆盖域
+`SIGSTRUCT[0..127] || SIGSTRUCT[900..1027]` 的 SHA-256，供调用方继续执行 RSA-3072
+公钥验签。`sig_info.mrsigner` 是库独立计算的 `SHA256(MODULUS)`。
+
+可单独调用：
+
+- `verify_sigstruct(data, size, policy, info)`
+- `verify_einittoken(data, size, verified_sigstruct_info, policy, key, key_size, info)`
+- `compute_sigstruct_signed_hash(data, size, digest)`
+- `crypto::sha256`、`crypto::aes128_cmac`、`crypto::constant_time_equal`
+
+`EinittokenInfo::computed_mac` 返回库计算的 AES-128-CMAC，便于审计日志记录。
+
+## 二进制布局
+
+采用 Intel SDM 的 1808 字节 SIGSTRUCT 布局（小端）：
+
+| 偏移 | 长度 | 字段 |
+| ---: | ---: | --- |
+| 0 | 16 | `HEADER` |
+| 16 | 4 | `VENDOR` |
+| 20 | 4 | `DATE`（BCD，原始字节为 DD/MM/YYlow/YYhigh） |
+| 24 (0x18) | 16 | `HEADER2` |
+| 40 | 4 | `SWDEFINED` |
+| 44 | 84 | `RESERVED1`（必须全零） |
+| 128 (0x80) | 384 | `MODULUS` |
+| 512 | 4 | `EXPONENT` |
+| 516 | 384 | `SIGNATURE` |
+| 900 | 4 | `MISCSELECT` |
+| 904 | 4 | `MISCMASK` |
+| 908 | 20 | `RESERVED2`（必须全零） |
+| 928 | 8 | `ATTRIBUTES.FLAGS` |
+| 936 | 8 | `ATTRIBUTES.XFRM` |
+| 944 | 8 | `ATTRIBUTEMASK.FLAGS` |
+| 952 | 8 | `ATTRIBUTEMASK.XFRM` |
+| 960 | 32 | `ENCLAVEHASH`（MRENCLAVE） |
+| 992 | 32 | `RESERVED3`（必须全零） |
+| 1024 | 2 | `ISVPRODID` |
+| 1026 | 2 | `ISVSVN` |
+| 1028 | 12 | `RESERVED4`（必须全零） |
+| 1040 | 384 | `Q1` |
+| 1424 | 384 | `Q2` |
+
+注意：Intel SDM 中 `HEADER2` 位于 `0x18`（24），`0x80`（128）是 `MODULUS`
+的起点；这是 1808 字节结构的权威布局。
+
+304 字节 EINITTOKEN 布局：
+
+| 偏移 | 长度 | 字段 |
+| ---: | ---: | --- |
+| 0 | 4 | `VALID` |
+| 4 | 44 | 保留区（必须全零） |
+| 48 | 8 | `ATTRIBUTES.FLAGS` |
+| 56 | 8 | `ATTRIBUTES.XFRM` |
+| 64 | 32 | `MRENCLAVE` |
+| 96 | 32 | 保留区（必须全零） |
+| 128 | 32 | `MRSIGNER` |
+| 160 | 32 | 保留区（必须全零） |
+| 192 | 16 | `CPUSVNLE` |
+| 208 | 2 | `ISVPRODIDLE` |
+| 210 | 2 | `ISVSVNLE` |
+| 212 | 24 | 保留区（必须全零） |
+| 236 | 4 | `MASKEDMISCSELECTLE` |
+| 240 | 8 | `MASKEDATTRIBUTESLE` |
+| 248 | 8 | `MASKEDXFRMLE` |
+| 256 | 32 | `KEYID`（非保留字段） |
+| 288 | 16 | `MAC` |
+
+## 策略语义
+
+- `HEADER`、`HEADER2` 与 Intel 常量逐字节比较；`VENDOR` 仅接受 `0` 或 `0x8086`。
+- `EXPONENT` 必须为 3；`MODULUS[383]` 最高位必须为 1，确保 3072 位模数。
+- `DATE` 按 BCD 解码，年份限定 1900..2099，并校验月份与实际天数（含闰年）。
+- `ISVPRODID == policy.isv_prod_id`；`ISVSVN >= policy.min_isvsvn`。
+- `SHA256(MODULUS)` 必须与 `policy.allowed_mrsigners` 中至少一项常量时间相等。
+- 生产属性固定要求 `MODE64BIT == 1`、`DEBUG == 0`；`PROVISIONKEY`、`EINITTOKENKEY`
+  仅在策略显式允许时可置位；未知 flag 位一律拒绝。
+- `ATTRIBUTEMASK.FLAGS` 必须同时覆盖 `DEBUG`、`MODE64BIT`、`PROVISIONKEY`、
+  `EINITTOKENKEY`，阻断清零掩码放行运行态调试飞地。
+- `ATTRIBUTEMASK.XFRM` 必须覆盖基线 `x87|SSE` 以及 `ATTRIBUTES.XFRM` 中所有已声明位。
+- `XFRM` 必须包含 `x87|SSE`；`opmask`/`ZMM_Hi256`/`Hi16_ZMM` 必须同时置位 AVX；
+  仅允许 x87、SSE、AVX、AVX-512 与 PKRU 位，其余视为保留位。
+- `MISCSELECT` 仅允许 `EXINFO` 位，且必须被 `policy.allowed_miscselect` 覆盖。
+- `MISCMASK` 必须覆盖 `MISCSELECT` 中所有已声明位，防止 misc 选择被悄然放宽。
+- EINITTOKEN 的 `VALID` 必须为 1，全部保留区必须为零。
+- EINITTOKEN `MRENCLAVE`/`MRSIGNER` 必须与 SIGSTRUCT 交叉绑定；
+  `ATTRIBUTES & ATTRIBUTEMASK` 必须一致；token `DEBUG` 必须为 0。
+- `CPUSVNLE` 按 8 个小端 16 位 TCB 分量逐一与 `policy.min_cpusvn` 比较，避免单分量回滚。
+- 使用调用方 16 字节 `EINITTOKEN_KEY` 对 `EINITTOKEN[0..287]` 做 RFC 4493
+  AES-128-CMAC，并与 `EINITTOKEN[288..303]` 常量时间比较。
+
+## 测试覆盖
+
+`tests/test_sgx_verify.cpp` 使用自生成的生产级 SIGSTRUCT 与带有效 CMAC 的匹配
+EINITTOKEN，覆盖：
+
+- SHA-256 与 RFC 4493 AES-128-CMAC 标准向量；
+- 合法 SIGSTRUCT + EINITTOKEN 全量通过；
+- `HEADER`/`HEADER2`/`VENDOR`/`EXPONENT`/`MODULUS`/保留区/BCD 日期篡改；
+- `ISVSVN` 回滚、`ISVPRODID` 失配、未授权 `MRSIGNER`；
+- `DEBUG` 置位、`MODE64BIT` 缺失、未授权 `PROVISIONKEY`/`EINITTOKENKEY`；
+- `ATTRIBUTEMASK` 四个强制位被清零的掩码绕过；
+- `XFRM` 缺少 SSE、AVX-512 依赖违规、XFRM 保留位、XFRM 掩码覆盖缺失；
+- EINITTOKEN `VALID`、保留区、`MRENCLAVE`/`MRSIGNER` 失配、属性失配、
+  token `DEBUG`、`CPUSVNLE` 回滚；
+- EINITTOKEN 单字节篡改（`KEYID` 与 `MAC`）及错误密钥触发 CMAC 失配；
+- 长度错误、空指针与签名覆盖域哈希变化。
