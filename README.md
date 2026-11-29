@@ -1,1 +1,97 @@
-RocksDB 通过 `WriteThread` 将高并发写线程无锁汇聚成批（Write Group）以摊销 WAL 落盘同步（`fsync`）开销，并引入 `enable_pipelined_write` 把 WAL 写入阶段与 MemTable 并发写入阶段彻底解耦形成两级流水线。该并发状态机暗藏四处极易死锁或破坏原子性的难点：1）无锁队列 Leader 选举与属性兼容切分（`EnterAsBatchGroupLeader`）：首个 CAS 入队的写者成为 `WAL Leader`，扫描后续等待链表组成 Write Group，但必须按严格兼容条件在边界切分——例如总字节超 `max_write_batch_group_size`、`sync` vs `nosync` 或 `disableWAL` 属性不兼容、或遇到需要独占写 MemTable 的特殊批时立刻截断，绝不可把不兼容的写者并入同一批；2）两阶段流水线接力（WAL Queue -> MemTable Queue）：`WAL Leader` 统一把整组写完 WAL 并刷盘后，**立即把 WAL 队列的下一位等待者晋升为新的 WAL Leader**（使其立刻开始下一批 WAL 写入！），同时将本组全体成员移交给独立的 `MemTable` 写队列（可选择并行写 MemTable，通过原子计数器等待本组最后一名完成者统一推进 `LastPublishedSequence`！）；3）严格全局单调 Sequence Number 发布：即使两组并发写 MemTable 时后一组先写完，全局可见的 `LastPublishedSequence` 也**绝不可越过前一组尚未写完的序列号区间**（必须按序列号连续无空洞推进，防止快照读者读到“空洞”或撕裂批！）；4）部分失败与组状态精确通知：若 WAL 写入失败，本组所有成员收到相同错误码且绝不推进序列号也不写入 MemTable。为键值存储引擎交付可嵌入的零外部依赖 C++17 头文件与库接口（须以 `-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警编译）。规则：1）实现多线程并发 `WriteThread` 组提交引擎（支持标准模式与 `pipelined_write` 两级流水线模式）；2）实现严格属性兼容切分（`disableWAL`/`no_slowdown`/字节上限）与并行 MemTable 写入协调；3）实现无空洞单调 `SequencePublisher`（保证批内原子可见与跨批严格顺序发布）；4）提供高并发多线程压力测试（16+ 写线程混合不同属性与并发快照读线程），断言零死锁、每条写入全局唯一连续序列号、快照读永不见撕裂批或空洞、以及 WAL 注入失败全组精确回滚。
+# WriteThread：RocksDB 风格组提交引擎
+
+一个可嵌入的 C++17 组提交实现，无第三方依赖，只依赖标准库与
+`Threads::Threads`。它把并发写者聚合为 Write Group，以一次 WAL 写入/刷盘
+摊销同步成本，并支持标准提交与 `enable_pipelined_write` 两级流水线。
+
+## 构建
+
+```bash
+cmake -S . -B build -DBUILD_TESTING=ON
+cmake --build build -j
+ctest --test-dir build --output-on-failure
+```
+
+库目标为 `write_thread`，公共头文件为 `include/write_thread.h`。库与测试均
+以 `-std=c++17 -Wall -Wextra -Wconversion -Werror` 编译。
+
+## 快速使用
+
+```cpp
+#include "write_thread.h"
+
+using namespace write_thread;
+
+WriteThreadOptions options;
+options.enable_pipelined_write = true;
+options.max_write_batch_group_size = 1U << 20;
+options.memtable_threads = 4;
+options.parallel_memtable_writes = true;
+
+WriteThread engine(
+    options,
+    [](const WalGroupView& group) {
+      // 将 group.batches 写入 WAL；group.sync 为 true 时完成 fsync。
+      return Status::Ok();
+    },
+    [](std::uint64_t first_sequence, const WriteBatch& batch,
+       const WriteOptions&) {
+      // 此处写入 MemTable。并行 MemTable 模式下必须线程安全。
+      return Status::Ok();
+    });
+
+WriteBatch batch(/*tag=*/1);
+batch.Put("user:1", "alice");
+batch.Put("user:1:age", "30");
+
+WriteOptions write_options;
+write_options.sync = true;
+
+WriteResult result = engine.Write(batch, write_options);
+// result.first_sequence 是该批第一个操作的序列号；
+// 两个操作分别使用 first_sequence 与 first_sequence + 1。
+```
+
+`SequencePublisher` 默认从序列号 1 开始。构造参数 `initial_sequence` 表示
+“初始已发布上界”；`NextSequence()` 返回下一个尚未分配的序列号。
+
+## 并发与原子性
+
+- **无锁入队**：写者通过 CAS 推入侵入式栈。当前 WAL Leader 在消费者侧
+  原子摘取整段栈并反转为 FIFO，再按队列顺序组批。
+- **严格组批**：`sync`、`disable_wal`、`no_slowdown` 必须完全一致；
+  `exclusive_memtable` 批必须独占一组；加入后超过
+  `max_write_batch_group_size` 的候选写者被截断到下一组。单个超限批仍可
+  单独成组，保证队列前进。
+- **WAL Leader 接力**：流水线模式下，当前组完成 WAL 后先为组分配连续序列
+  区间并提交 MemTable 任务，然后立即把下一等待者标记为新 WAL Leader。
+  下一组的 WAL 与本组 MemTable 可并行执行。
+- **并行 MemTable**：组内成员可被不同工作线程并行应用。每组成员完成后递减
+  原子计数器，最后一名完成者在所有成员成功后统一调用
+  `SequencePublisher::Complete()`。
+- **无空洞发布**：即使后一组 MemTable 先完成，`LastPublishedSequence()`
+  也只跨越连续完成前缀。读者以该值作为快照上界时，不会看到组内部分写入或
+  跨组序列空洞。
+- **WAL 全组回滚**：WAL 失败时该组所有成员收到同一个 `Status`
+  （相同错误码与消息），不消耗序列号、不调用 MemTable、不推进发布序列。
+  后继成功组仍从失败组之前的下一序列号继续。
+
+`WriteGroupInfo` 观察器可用于验证组边界；它在 WAL Leader 上同步调用，
+适合记录组大小、属性与批次 tag 等指标。
+
+## 测试覆盖
+
+`tests/write_thread_stress.cpp` 包含：
+
+- `SequencePublisher` 乱序完成与连续前缀发布测试；
+- 确定性流水线接力测试：第一组 MemTable 阻塞时第二组 WAL 仍可完成，但其
+  序列区间在第一组完成前保持不可见；
+- 超限批独占成组与严格字节上限测试；
+- 24 个写者触发的 WAL 注入失败，验证全组相同错误、零序列消耗、零
+  MemTable 写入，并在故障恢复后从序列号 1 无空洞继续；
+- 标准模式与流水线模式各 20 个写线程、70 次混合属性写入，同时运行 4 个
+  并发快照读线程；校验全局唯一连续序列号、无重复/空洞、无撕裂批、
+  MemTable 记录总数以及全部写完后的最终可见性。
+
+压力测试通过 CTest 设置 120 秒超时；实现另已通过 ThreadSanitizer 与
+AddressSanitizer/UBSan 检查。
