@@ -1,1 +1,78 @@
-NATS JetStream 在持久化流（Stream）之上提供丰富的消费者确认与流控语义，生产中间件实现中四处交互边界极易出 Bug：1）四种确认模式与 `MaxAckPending` 信用窗口：支持 `AckExplicit`（逐条确认）、`AckAll`（确认某消费序号 `consumer_seq` 时自动批量确认该序号及之前全部未确认在途消息，同时释放所有对应 `MaxAckPending` 槽位！）、`AckNak(delay)`（立即可选带延迟重投且递增 `num_delivered`）、`AckProgress`（重置 `AckWait` 超时计时器而不递增投递次数）与 `AckTerm`（立即终结不再重投并触发 Advisory 事件）；2）`MaxDeliver` 与退避时间表（`BackOff` 数组）：同一条流消息重投次数达到 `MaxDeliver` 后必须从在途待确认表移除并发出 `MaxDeliveries` 告警；配置 `BackOff` 时按第 `k` 次重投索引精确延迟，而非固定 `AckWait`；3）`DeliverPolicy` 与过滤主题重映射：支持 `All`/`Last`/`LastPerSubject`/`ByStartSequence`/`ByStartTime` 初始游标定位，消费者维护独立的连续 `consumer_seq` 与底层 `stream_seq` 映射；4）有序消费者（Ordered Consumer）自动自愈：当检测到下发消息的 `consumer_seq` 出现跳号缺口或流被截断/清除导致不连续时，自动基于最后成功处理的 `stream_seq + 1` 重建游标续传，绝不丢消息或乱序交付。为分布式消息中间件交付可导入的零外部依赖 Go NATS JetStream 消费者状态机与重投调度包。规则：1）实现流存储（支持通配符主题过滤 `*`/`>` 与消息删除/保留策略）及消费者游标/在途表管理；2）完整实现 `AckExplicit`/`AckAll`/`AckNak(delay)`/`AckProgress`/`AckTerm`、`MaxAckPending` 阻塞背压、`MaxDeliver` 与自定义 `BackOff` 延迟重投；3）实现 Pull 批量拉取（含 `batch`/`max_bytes`/`expires`）与有序消费者缺口检测自动重建；4）提供确定性时钟测试覆盖 `AckAll` 批量释放窗口、`AckProgress` 续期不计重投、`BackOff` 递增延迟、`MaxDeliver` 终止及有序消费者缺口自愈。
+# JetStream Consumer State Machine
+
+Zero-dependency, importable Go implementation of an in-memory JetStream stream and pull-consumer state machine.
+
+The package is `jetstream` at the module root (`prescreen.local/ps-590bd5653a`).
+
+## Quick Start
+
+```go
+clock := NewFakeClock(time.Now())
+stream, _ := NewStreamWithClock(StreamConfig{
+    Name:     "ORDERS",
+    Subjects: []string{"orders.*", "audit.>"},
+    MaxMsgs:  10_000,
+}, clock)
+
+_, _ = stream.AddMsg("orders.created", []byte("order-1"))
+
+consumer, _ := NewConsumer(stream, ConsumerConfig{
+    Name:          "billing",
+    FilterSubject: "orders.created",
+    AckWait:       30 * time.Second,
+    MaxAckPending: 100,
+    MaxDeliver:    5,
+    BackOff:       []time.Duration{time.Second, 5 * time.Second, 30 * time.Second},
+})
+
+messages, _ := consumer.Pull(PullRequest{
+    Batch:    10,
+    MaxBytes: 1 << 20,
+    Expires:  time.Second,
+})
+for _, msg := range messages {
+    // Process, then explicitly acknowledge.
+    _ = msg.Ack()
+}
+```
+
+## Stream Storage
+
+- Monotonic `stream_seq` values that are never reused by `Delete`, `TruncateBefore`, or `Purge`.
+- NATS subject matching: literal tokens, `*` for one token, trailing `>` for one or more tokens.
+- Limits and retention: `MaxMsgs`, `MaxBytes`, `MaxAge`, `MaxMsgSize`, `DiscardOld`, `DiscardNew`.
+- Retention policies: `LimitsPolicy`, `InterestPolicy`, and `WorkQueuePolicy`.
+- Delete/purge/truncate APIs and point-in-time `StreamState`.
+
+## Consumer Semantics
+
+- `DeliverAll`, `DeliverLast`, `DeliverLastPerSubject`, `DeliverByStartSequence`, and `DeliverByStartTime`.
+- Independent, contiguous `consumer_seq` values mapped to underlying `stream_seq` values. `Mapping` exposes the history.
+- `AckExplicit` and `AckAll` policies. `AckUpTo` always performs cumulative acknowledgement for a consumer sequence, deleting every in-flight entry at or below it and releasing all corresponding `MaxAckPending` slots.
+- `Nak`/`NakWithDelay`/`AckNak` return a message to the retry queue and increase `NumDelivered` on the next delivery.
+- `InProgress`/`AckProgress` reset the current acknowledgement deadline without increasing `NumDelivered`.
+- `Term`/`AckTerm` permanently finish a message, release its credit, and emit an `ACK_TERM` advisory.
+- `MaxDeliver` removes a message from the in-flight and retry tables and emits `MAX_DELIVERIES`.
+- `BackOff[k]` is the wait before redelivery attempt `k+1`; it replaces `AckWait` on a per-attempt basis.
+- `Pull` honors `Batch`, `MaxBytes`, and `Expires`. A full `MaxAckPending` window blocks further delivery; an outstanding pull wakes when an acknowledgement frees credit or a publish arrives.
+
+## Ordered Consumers
+
+`ConsumerConfig.Ordered` limits delivery to one in-flight stream message and continuously repairs its cursor. If the next stream sequence was deleted or truncated, the consumer scans forward from the last completed stream sequence plus one. `CheckConsumerSequence` provides the same repair hook for delivery bridges that detect an externally observed consumer-sequence gap. `ORDERED_CONSUMER_REBUILT` advisories report repairs.
+
+## Determinism and Tests
+
+`FakeClock` controls stream timestamps, `AckWait`, `BackOff`, retries, and pull expiry without sleeping. The test suite covers:
+
+- `AckAll` window release and `MaxAckPending` backpressure.
+- `AckProgress` deadline renewal without a delivery-count increase.
+- Exact `BackOff` delays and explicit `Nak` delay override.
+- `MaxDeliver` termination, slot release, and advisories.
+- Ordered consumer stream truncation/deletion recovery and consumer-sequence gap checks.
+- Pull batching, byte limits, expiry, cancellation, and wake-on-publish.
+- Wildcard filtering and limit/interest/work-queue retention.
+
+```sh
+go test ./...
+go test -race ./...
+```
