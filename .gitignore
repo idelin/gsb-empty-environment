@@ -1,0 +1,4 @@
+build/
+build-*/
+_install/
+CMakeUserPresets.json
