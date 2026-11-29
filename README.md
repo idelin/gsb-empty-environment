@@ -1,1 +1,176 @@
-Trino/Presto 在执行大表与小表的分布式 HashJoin 时，通过 Dynamic Filtering 在运行时把 Build 端实际收集到的连接键分布动态封装为紧凑过滤域（`TupleDomain`：离散集合 `DiscreteSet`、连续多区间 `RangeSet` 或 Bloom Filter），跨阶段推送给 Probe 端的 TableScan 算子，从而在 I/O 层直接跳过 90%+ 不匹配的分片（Split）与行组（RowGroup）。但在多并行 Build 分片与复杂 SQL 语义下，有四处极易引发静默错数（Wrong Results）：1）多分区 Build 完整收集屏障：Probe 端绝不可在只收到部分 Build 分片的过滤域时就开始裁剪数据（否则会误删匹配其他尚未汇报 Build 分片的行！），必须等全部 `expectedBuildPartitions` 汇报完毕执行**并集（Union）**合并后，动态过滤器才进入生效态；2）超限自动宽化回退（Compaction & Fallback to ALL）：当某列离散键数量超过 `maxDistinctValues` 时自动合并为 `[min, max]` 连续区间（或受控误报率 Bloom Filter），若总序列化字节仍超 `maxSizeBytes` 则安全退化为 `ALL`（全放行，绝不可丢弃部分键造成漏行！）；3）多键联合与 `NULL` 语义：等值连接 `a = b` 永远不匹配 `NULL`，动态过滤器须自动排除 `NULL`，但 `IS NOT DISTINCT FROM`（NULL-Safe Equal）必须保留 `NULL` 允许位；4）多 Join 级联与 Probe 等待超时放行：同一张表同时受多个动态过滤器约束时执行**交集（Intersection）**裁剪；若 Build 端在 `dynamicFilteringWaitTimeout` 内未完成，Probe Scan 必须解除阻塞先无过滤扫描（防死锁，尤其是自连接或复杂子查询），待过滤器稍后到达后再对剩余 Split 生效。为分布式分析引擎交付可导入的零外部依赖 Go Trino 风格动态过滤协调与裁剪包。规则：1）实现支持 `Int64`/`Float64`/`String` 与 `NULL` 标志的 `Domain`（`NONE`/`ALL`/离散集/有序不相交区间集合）的并集、交集、超限宽化与 Split 统计信息（`min`/`max`/`nullCount`）裁剪判定；2）实现多 Build 分片汇聚屏障与并发安全的 `DynamicFilterRegistry`（支持等待超时无阻塞放行与晚到生效）；3）严格区分普通等值 Join（禁 `NULL`）与 `IS NOT DISTINCT FROM`（允许 `NULL`），且支持空 Build 端产生 `NONE` 域直接零 I/O 短路全部 Probe Split；4）提供并发测试（通过 `-race`）覆盖未齐 Build 禁提前裁剪、超限宽化零漏行、空表 `NONE` 瞬时短路、超时防死锁与多过滤器交集裁剪。
+# dynamicfilter
+
+零外部依赖的 Go 动态过滤协调与裁剪包，语义对齐 Trino/Presto 分布式
+HashJoin 的 Dynamic Filtering。
+
+模块路径：
+
+```text
+prescreen.local/ps-03e0813784
+```
+
+包名：`dynamicfilter`
+
+## 能力
+
+- `Value`：支持 `Int64`、`Float64`、`String` 与独立 `NULL` 标志。
+- `Domain`：支持 `NONE`、`ALL`、离散集、有序不相交区间集；提供并集、交集、超限宽化、字节预算回退与成员判断。
+- `TupleDomain`：多列合取；Build 分区按列取并集，多个动态过滤器按列取交集。
+- `BuildTupleDomain`：把 Build 行转换为过滤域，严格区分普通等值 Join 与 `IS NOT DISTINCT FROM`。
+- `Registry` / `DynamicFilterRegistry`：并发安全的多 Build 分区汇聚屏障，支持等待超时放行与晚到生效。
+- `SplitStats`：利用 `min`、`max`、`nullCount` 与行数做保守裁剪；缺少统计信息时绝不裁剪。
+
+## 安全不变量
+
+1. **完整收集屏障**：只有收到全部 `ExpectedBuildPartitions` 后，过滤器才进入生效态。此前 `Prune` 永远返回 `false`。
+2. **并集合并**：所有 Build 分片按列执行 `Union`，任何分片的键都会被保留。
+3. **安全宽化**：离散键超过 `MaxDistinctValues` 时扩为 `[min, max]`；总序列化预算超过 `MaxSizeBytes` 时整列退化为 `ALL`。空 Build 的 `NONE` 不会被字节预算误宽化。
+4. **NULL 语义**：普通 `a = b` 丢弃含 `NULL` 的 Build 行并移除 `NULL` 允许位；`NullSafe` 保留 `NULL`。
+5. **空 Build 短路**：空 Build（含 `expectedBuildPartitions=0`）产生 `NONE`，即使没有任何 Split 统计信息也可直接裁剪全部 Split。
+6. **超时防死锁**：等待超时仅让当前 Scan 无过滤继续，不会永久停用过滤器；晚到的 Build 完整性仍会约束后续 Split。
+7. **多过滤器交集**：同一表上的多个完整动态过滤器先求交，再决定是否裁剪；未完成过滤器不参与约束。
+
+## 快速使用
+
+### Build 端
+
+```go
+package main
+
+import (
+	"fmt"
+	"time"
+
+	df "prescreen.local/ps-03e0813784"
+)
+
+func main() {
+	registry := df.NewDynamicFilterRegistry()
+
+	err := registry.Register(
+		"join-customer",
+		4, // expectedBuildPartitions
+		df.WithKeys("customer_id"),
+		df.WithWaitTimeout(2*time.Second),
+		df.WithMaxDistinctValues(10_000),
+		df.WithMaxSizeBytes(1<<20),
+	)
+	if err != nil {
+		panic(err)
+	}
+
+	// 每个 Build 分片独立上报；相同 partitionID 在屏障完成前可幂等替换。
+	err = registry.Report(
+		"join-customer",
+		"build-0",
+		df.TupleDomain{"customer_id": df.Discrete(df.KindInt64, df.Int64(7), df.Int64(11))},
+	)
+	if err != nil {
+		panic(err)
+	}
+
+	fmt.Println("reported one of four build partitions")
+}
+```
+
+普通等值 Join 也可直接用 Build 行构造：
+
+```go
+rows := [][]df.Value{
+	{df.Int64(7)},
+	{df.Int64(11)},
+	{df.Null()}, // 普通等值 Join 会忽略整行
+}
+domain, err := df.BuildTupleDomain([]string{"customer_id"}, rows, df.BuildOptions{})
+```
+
+`IS NOT DISTINCT FROM` 使用：
+
+```go
+domain, err := df.BuildTupleDomain(
+	[]string{"customer_id"},
+	rows,
+	df.BuildOptions{NullSafe: true},
+)
+```
+
+### Probe 端
+
+```go
+scan, err := registry.ScanFilter("join-customer")
+if err != nil {
+	panic(err)
+}
+
+// 超时后返回 pending 快照；此时必须先无过滤扫描。
+snapshot := scan.WaitDefault()
+if !snapshot.Complete {
+	// scan remaining splits without filtering
+}
+
+stats := df.SplitStats{Columns: map[string]df.ColumnStats{
+	"customer_id": df.NewColumnStats(
+		df.Int64(1000), // min
+		df.Int64(2000), // max
+		0,              // nullCount
+		10_000,         // rowCount
+	),
+}}
+
+decision := scan.Prune(stats)
+if decision.Prune {
+	// skip the split entirely (zero I/O for this split)
+}
+```
+
+同一张表同时受多个动态过滤器约束：
+
+```go
+decision, err := registry.PruneMany(
+	[]string{"join-customer", "join-orders"},
+	stats,
+)
+```
+
+`PruneMany` 会对已完成过滤器求交集；任一过滤器未完成时，仅由已完成过滤器提供约束。
+
+## Domain API 摘要
+
+```go
+none := df.None(df.KindInt64)
+all := df.All(df.KindInt64)
+allNonNull := df.AllNonNull(df.KindInt64)
+nullOnly := df.NullOnly(df.KindInt64)
+
+discrete := df.Discrete(df.KindInt64, df.Int64(1), df.Int64(2))
+ranges := df.RangeSet(
+	df.KindInt64,
+	df.RangeBetween(df.Int64(10), df.Int64(20), true, false),
+)
+
+merged := discrete.Union(ranges)
+clipped := merged.Intersect(df.RangeAtLeast(df.Int64(5), true))
+compact := clipped.Compact(1000, 16*1024)
+
+fmt.Println(compact.Contains(df.Int64(10)))
+```
+
+区间均为有序、不相交且已规范化的半开/闭区间组合。`NULL` 不存放在值集合或区间中，而由
+`Domain.AllowsNull()` 单独表示。
+
+## 测试
+
+```bash
+go test ./...
+go test -race -count=20 ./...
+go vet ./...
+```
+
+并发测试覆盖：
+
+- Build 未齐时禁止提前裁剪；
+- Build 全量并集后正确裁剪；
+- 超限宽化与 `ALL` 回退零漏键；
+- 空 Build 的 `NONE` 无统计瞬时短路；
+- 等待超时解除阻塞且晚到过滤器继续生效；
+- 多过滤器交集裁剪与并发上报/快照/裁剪竞态。
