@@ -1,7 +1,74 @@
-Linux 容器镜像安全门禁与动态链接器加固模块在加载不可信 ELF64 可执行文件或共享库前，需要对其 `.eh_frame` 异常展开元数据（DWARF CFI CIE/FDE）与 `.gnu.hash` 动态符号哈希表做静态完整性审计，阻断攻击者构造指向非法/前向 CIE 的 FDE、利用畸形 `DW_EH_PE_*` 指针编码触发栈展开器越界读或 PC 范围重叠，以及篡改 `.gnu.hash` 桶与链终止位诱发动态链接器死循环或符号查表越界。请在当前仓库中实现一个可嵌入的 C++17 静态库（仅提供头文件与库接口，零第三方依赖，`-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警编译）：
+# elf_guard
 
-1. **ELF64 段表/节表边界核验与 VMA 映射**：校验 ELF64 魔数 `\x7fELF`（`EI_CLASS == 2`、`EI_DATA == 1`）、Program Headers（`PT_LOAD`、`PT_DYNAMIC`、`PT_GNU_EH_FRAME`）与 Section Headers（`.eh_frame`、`.gnu.hash`、`.dynsym`、`.dynstr`）的文件区间与虚拟地址区间无 64 位回绕、不越出文件长度，建立可执行 `PT_LOAD`（`PF_X`）虚拟地址区间集合及节区对齐核验。
-2. **`.eh_frame` CIE/FDE 记录与 `DW_EH_PE_*` 指针编码审计**：顺序解析 `.eh_frame` 记录（4 字节 `length`、`0xFFFFFFFF` 扩展 64 位长度、`0` 终止符），拦截长度溢出或越出节区边界；区分 CIE（`CIE_id == 0`）与 FDE（`CIE_pointer != 0`），强制核验每条 FDE 的 `record_offset + 4 - CIE_pointer` 精确回指此前已解析的合法 CIE 起始偏移（拦截前向引用、错位偏移或指向另一条 FDE）；完整解析 CIE `version`（1/3）、`augmentation` 串（`z`/`L`/`P`/`R`/`S`）与 ULEB128/SLEB128 对齐因子，按 CIE `R` 编码解码 FDE `initial_location` 与 `address_range`（支持 `absptr`/`udata4`/`sdata4`/`udata8`/`sdata8` 与 `pcrel`/`datarel`），拒绝未知编码、PC 区间 64 位回绕、落于非可执行段或 FDE PC 区间重叠，并校验 CIE/FDE 内部 `DW_CFA_*` 字节码长度不越出记录尾部。
-3. **`.gnu.hash` Bloom 过滤器与链终止防越界审计**：解析 `.gnu.hash` 头（`nbuckets`、`symoffset`、`bloom_size`、`bloom_shift`），校验 `bloom_size` 为非零 2 的幂次且 Bloom 数组、桶数组与链数组整体落于 `.gnu.hash` 节区内；校验 `symoffset < dynsym_count`，每个非零桶值均在 `[symoffset, dynsym_count)` 内；沿每个非零桶顺链遍历至链项最低位（LSB `1`）终止，阻断缺失终止位导致的越出 `.dynsym` 遍历及不同桶共享/重叠同一链段的混淆攻击；对链上每个符号名重算 GNU DJB 哈希（`h = h * 33 + c`），核验其高 31 位与链项精确匹配且对应 Bloom 过滤器双比特位均已置 1。
+`elf_guard` is a dependency-free C++17 static library for pre-load integrity
+auditing of untrusted little-endian ELF64 executables and shared objects. It
+validates the ELF layout, `.eh_frame` CIE/FDE metadata, and `.gnu.hash` symbol
+lookup tables without dereferencing any address supplied by the image.
 
-交付头文件、源码、构建配置与单元测试，覆盖合法 ELF64（含 CIE/FDE 与 `.gnu.hash`）全量解析、FDE `CIE_pointer` 错位/前向非法引用、FDE PC 区间越出可执行段与重叠、`.gnu.hash` 链缺失 LSB 终止位越界、桶索引越界以及 DJB 哈希/Bloom 过滤器失配等攻防场景。
+## API
+
+```cpp
+#include "elf_guard.hpp"
+
+std::vector<std::uint8_t> image = /* untrusted ELF64 bytes */;
+elf_guard::AuditReport report = elf_guard::audit_elf64(image);
+
+if (!report.ok()) {
+    for (const auto& error : report.errors) {
+        // error.code, error.offset, error.message
+    }
+}
+```
+
+The `std::uint8_t*`/size overload is available when the caller already owns a
+file mapping. The report contains all detected integrity failures plus counts
+for parsed program headers, sections, CIEs, FDEs, and GNU hash symbols.
+
+## Checks
+
+- ELF64 magic, class, data encoding, header version, `ET_EXEC`/`ET_DYN`.
+- Program/section table and section-data file bounds with overflow-safe 64-bit
+  arithmetic.
+- `PT_LOAD`, `PT_DYNAMIC`, and `PT_GNU_EH_FRAME` file/virtual ranges, segment
+  alignment/congruence, executable `PT_LOAD` coverage, and allocated-section
+  VMA/file mapping.
+- Required `.eh_frame`, `.gnu.hash`, `.dynsym`, and `.dynstr` sections.
+- `.eh_frame` records with 32-bit and `0xffffffff` 64-bit lengths, zero
+  terminators, exact backward CIE references, versions 1/3, and `z`/`L`/`P`/
+  `R`/`S` augmentation fields, including bounded FDE augmentation data and
+  LSDA pointers.
+- `absptr`, `udata2/4/8`, and `sdata2/4/8` DWARF pointer formats with
+  `absptr`, `pcrel`, and `datarel` applications. For `.eh_frame`, the
+  `datarel` base is `PT_GNU_EH_FRAME`'s virtual address (falling back to the
+  `.eh_frame` section address if no such segment exists).
+- FDE PC ranges that are non-empty, non-wrapping, fully covered by one
+  executable `PT_LOAD`, and non-overlapping.
+- CIE/FDE `DW_CFA_*` operand and expression lengths within each record.
+- `.gnu.hash` Bloom size/power-of-two, array layout, `symoffset`, bucket
+  ranges, unique chain ownership, LSB termination, symbol bucket membership,
+  GNU DJB hashes, and both Bloom bits.
+
+Malformed or unsupported pointer encodings, records, and hash layouts are
+rejected rather than interpreted.
+
+## Build and test
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
+
+The library and tests compile with:
+
+```sh
+-std=c++17 -Wall -Wextra -Wconversion -Werror
+```
+
+The tests build a synthetic ELF64 image containing a `zPLRS` CIE, pcrel FDEs,
+LSDA-bearing FDE augmentation data, dynamic symbols, and a complete GNU hash
+table. They cover full valid parsing, 64-bit CFI record lengths, datarel FDE
+pointers, wrong/forward/FDE-target CIE references, non-executable and
+overlapping FDE PCs, truncated CFI, unknown pointer encodings,
+unterminated/overlapping GNU hash chains, out-of-range buckets, DJB hash
+mismatches, Bloom mismatches, invalid Bloom sizing, and CFI record bounds.
