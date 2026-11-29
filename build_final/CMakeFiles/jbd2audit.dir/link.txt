@@ -1,0 +1,2 @@
+/Library/Developer/CommandLineTools/usr/bin/ar qc libjbd2audit.a CMakeFiles/jbd2audit.dir/src/crc32c.cpp.o CMakeFiles/jbd2audit.dir/src/jbd2audit.cpp.o
+/Library/Developer/CommandLineTools/usr/bin/ranlib libjbd2audit.a

@@ -1,0 +1,75 @@
+Start testing: Nov 29 08:12 CST
+----------------------------------------------------------
+1/1 Testing: jbd2audit_tests
+1/1 Test: jbd2audit_tests
+Command: "/Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28eVLHLsf2M/workspace/build_final/jbd2audit_tests"
+Directory: /Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28eVLHLsf2M/workspace/build_final
+"jbd2audit_tests" start time: Nov 29 08:12 CST
+Output:
+----------------------------------------------------------
+ok  - crc32c Castagnoli raw (JBD2 style, no final XOR) known vector
+ok  - crc32c empty/null is identity
+ok  - valid multi-transaction ring accepted: ok 
+ok  - three transactions parsed
+ok  - superblock geometry echoed
+ok  - CSUM_V3 + 64BIT features recorded
+ok  - revoke block parsed
+ok  - escape/deleted/foreign-uuid tags parsed
+ok  - tag flags decoded
+ok  - ring wraparound transaction accepted: 
+ok  - all 40 tags recovered across ring wraparound
+ok  - chained descriptor blocks accepted: 
+ok  - 70 tags parsed across descriptor chain
+ok  - superblock magic tamper rejected
+ok  - superblock blocktype tamper rejected
+ok  - superblock content tamper detected by CRC32C
+ok  - forged superblock checksum rejected
+ok  - non-power-of-two blocksize rejected
+ok  - blocksize below 1024 rejected
+ok  - s_maxlen beyond image rejected
+ok  - s_first == 0 rejected
+ok  - s_start outside ring rejected
+ok  - CSUM_V3 downgrade to checksum_type 0 rejected
+ok  - CSUM_V3 without 64BIT rejected
+ok  - unknown incompat feature rejected
+ok  - descriptor block tamper detected via tail CRC32C
+ok  - data block tamper detected via tag t_checksum
+ok  - ESCAPE payload tamper detected via tag t_checksum
+ok  - commit body tamper rejected
+ok  - forged commit transaction checksum rejected
+ok  - illegal commit timestamp rejected
+ok  - out-of-bounds target block rejected
+ok  - replay targeting block 0 rejected
+ok  - replay targeting extra protected block rejected
+ok  - journal self-reference target rejected
+ok  - misaligned r_count rejected
+ok  - r_count below header size rejected
+ok  - r_count beyond block rejected
+ok  - revoke block tail CRC32C tamper rejected
+ok  - out-of-bounds revoked block number rejected
+ok  - unknown descriptor tag flag bit rejected
+ok  - multi-block revoke chain accepted: 
+ok  - all 130 revoked block numbers recovered across revoke blocks
+ok  - revoke chain occupies two journal blocks
+ok  - transaction sequence jump/replay rejected
+ok  - 32-bit sequence wraparound accepted: 
+ok  - wrapped sequence numbers recorded
+ok  - revoke-semantics log accepted
+ok  - post-revoke rewrite of 900 and independent 902 survive
+ok  - newest transaction wins conflicting target 901
+ok  - stale T1 write of revoked 900 suppressed
+ok  - truncated transaction without commit block rejected in strict mode
+ok  - lenient mode records truncation and excludes it from replay
+ok  - image shorter than s_maxlen geometry rejected
+
+54/54 checks passed
+ALL TESTS PASSED
+<end of output>
+Test time =   0.51 sec
+----------------------------------------------------------
+Test Passed.
+"jbd2audit_tests" end time: Nov 29 08:12 CST
+"jbd2audit_tests" time elapsed: 00:00:00
+----------------------------------------------------------
+
+End testing: Nov 29 08:12 CST
