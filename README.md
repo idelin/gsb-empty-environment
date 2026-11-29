@@ -1,7 +1,65 @@
-Windows 端点准入网关与二进制供应链静态安全审核模块在加载不可信 PE32/PE32+ 镜像前，需要对其导入目录（`IMAGE_IMPORT_DESCRIPTOR`）、ILT/IAT 双 Thunk 表、按序号/按名导入边界及跨 DLL 导出转发链执行静态安全审计，阻断攻击者通过篡改 IAT 保留干净 ILT 制造双视图欺骗、构造越界 Ordinal 或畸形 `IMAGE_IMPORT_BY_NAME` 引发加载器越界读、植入指向节区外的非法 RVA 指针，或构造跨模块循环转发器字符串诱发符号解析死循环。请在当前仓库中实现一个可嵌入的 C++17 静态库（仅提供头文件与库接口，零第三方依赖，`-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警编译）：
+# PE Import & Forwarder Static Audit
 
-1. **PE32/PE32+ 头部、节表防重叠与 `IMAGE_IMPORT_DESCRIPTOR` 边界核验**：校验 DOS 头 `0x5A4D`、`e_lfanew`、`PE\0\0` 及 OptionalHeader（支持 `0x010B` PE32 与 `0x020B` PE32+），构建 RVA-to-File 映射并阻断节区虚拟地址区间或物理文件区间重叠与回绕；定位 DataDirectory[1]（Import Directory），逐条解析 20 字节 `IMAGE_IMPORT_DESCRIPTOR` 直至全零终止项（强制终止项落于有效节区内且无截断）；核验每条描述符的 `Name` RVA 指向节内合法 NUL 终止 ASCII DLL 名（拦截空名、`..` 路径穿越、盘符及控制字符）、大小写不敏感规范化后无重复 DLL 条目，且 `OriginalFirstThunk (ILT)` 与 `FirstThunk (IAT)` 均落于合法节区内并不得指向 PE 头或节表区。
-2. **ILT/IAT 双 Thunk 表一致性、Ordinal 越界与 `IMAGE_IMPORT_BY_NAME` 审计**：按 PE32（32 位 Thunk，序号标志 `0x80000000`）与 PE32+（64 位 Thunk，序号标志 `0x8000000000000000`）分别遍历 ILT 与 IAT 直至零终止符（阻断未终止表或越出所属节尾）；强制未绑定镜像的 ILT 与 IAT 条目数及每项语义严格一致（阻断只改 IAT 隐藏真实 API 调用的双视图欺骗），并校验 IAT 物理区间彼此零重叠且与导入元数据区不相交；按序号导入时强制高保留比特全零且 `ordinal` 严格落于 `[1, 0xFFFF]`（拦截 `ordinal == 0` 或高位夹带隐蔽比特）；按名导入时校验 `IMAGE_IMPORT_BY_NAME`（2 字节 `Hint` + NUL 终止 ASCII 函数名）完整落于单节内、函数名非空且符合策略允许字符集。
-3. **关联 DLL 导出转发器（Forwarder）解析、循环转发环路与节区外指针拦截**：接收调用方提供的关联 DLL 导出表视图（支持直接解析镜像 `IMAGE_EXPORT_DIRECTORY`），识别 `AddressOfFunctions` 中落于 `[ExportDir.RVA, ExportDir.RVA + ExportDir.Size)` 的转发器字符串，严格校验其符合 `DLLName.SymbolName` 或 `DLLName.#Ordinal` 格式且 NUL 终止不越界；追踪导入函数经多跳导出转发的完整解析路径，维护已访问 `(dll, symbol/ordinal)` 集合并限制最大跳数 `policy.max_forward_hops`，精准拦截自转发与跨模块多跳转发环路（`FORWARDER_CYCLE`）、指向越界 Ordinal 或不存在目标的悬空转发，以及任何指向节区空洞或文件外的非法 RVA 指针注入。
+可嵌入的 C++17 静态库，用于在加载不可信 Windows PE32/PE32+ 镜像前审计
+导入目录、ILT/IAT、导入名称记录、导出转发器与跨模块解析链。实现仅依赖 C++17
+标准库。
 
-交付头文件、源码、构建配置与单元测试，覆盖合法 PE32/PE32+ 导入表与合规单跳转发全量通过、ILT 与 IAT 对应项不一致双视图篡改、Ordinal 等于 `0` 或高位非零越界、`IMAGE_IMPORT_BY_NAME` 跨越节尾截断、DLL 名含 `..\evil.dll` 路径穿越、跨双 DLL 转发器字符串形成循环环路，以及指向节区外空洞的非法 RVA 指针等攻防场景。
+## 安全不变量
+
+- 仅接受 `MZ`、有效 `e_lfanew`、`PE\0\0` 与 `0x010B`/`0x020B` OptionalHeader。
+- 节区虚拟区间和文件区间必须无回绕、无重叠，且不得覆盖 PE 头或节表。
+- 所有导入元数据 RVA 必须完整映射到单个节区的文件后备字节；节区空洞、PE 头和文件外指针均拒绝。
+- 导入描述符必须由同一 Import Directory 范围内的全零项终止，DLL 名必须无路径穿越、盘符、控制字符且大小写不敏感唯一。
+- ILT 与 IAT 必须等长终止、逐项原始值相同，防止保留干净 ILT、篡改 IAT 的双视图欺骗。
+- PE32 使用 32 位 Thunk 和 `0x80000000` 序号标志；PE32+ 使用 64 位 Thunk 和
+  `0x8000000000000000` 序号标志。序号保留位必须为零，序号范围为 `[1, 0xFFFF]`。
+- `IMAGE_IMPORT_BY_NAME` 的 Hint 与名称必须同节、NUL 终止、非空并符合字符策略。
+- 各 IAT 文件区间不得互相重叠，也不得与描述符、DLL 名、ILT、导入名称记录重叠。
+- 导出表直接解析会校验数组、名称、函数 RVA 和位于 Export Directory 范围内的转发器字符串。
+- 转发解析维护 `(dll, symbol/ordinal)` 已访问集合，检测自转发和跨 DLL 环路，并受
+  `policy.max_forward_hops` 限制。
+
+## 构建与测试
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+```
+
+库和测试均以 `-Wall -Wextra -Wconversion -Werror`（Clang/GCC）构建。CMake 目标为
+`pe_import_audit`，公开头文件位于 `include/pe_import_audit/pe_import_audit.h`。
+
+## API
+
+```cpp
+#include "pe_import_audit/pe_import_audit.h"
+
+pe_import_audit::AuditPolicy policy;
+policy.max_forward_hops = 16;
+
+auto imports = pe_import_audit::audit_imports(
+    pe_import_audit::ByteView{image_data, image_size}, policy);
+if (!imports.ok()) {
+  // imports.error.code contains the stable rejection reason.
+}
+
+auto module = pe_import_audit::parse_export_table(
+    pe_import_audit::ByteView{dll_data, dll_size}, policy);
+if (module.ok()) {
+  std::vector<pe_import_audit::ExportModule> modules{module.module};
+  auto chains = pe_import_audit::audit_forwarders(imports, modules, policy);
+}
+```
+
+`ByteView` 只借用调用方缓冲区，库不持有或修改镜像。`ExportModule` 也可由调用方直接构造，
+以便接入已有的导出表视图；随后统一使用 `audit_forwarders` 做解析链审计。
+
+## 测试覆盖
+
+- 合法 PE32/PE32+ 双 DLL 导入表，按名与按序号导入。
+- ILT/IAT 条目值或数量不一致、IAT 物理区间重叠。
+- 序号为零、序号高保留位非零、跨节尾的 `IMAGE_IMPORT_BY_NAME`。
+- `..\evil.dll` 路径穿越及大小写不敏感重复 DLL 名。
+- 节区虚拟/物理重叠与指向节区空洞的 RVA。
+- 合规单跳转发、自转发、跨双 DLL 环路、悬空目标、越界转发序号、跳数限制、非法导出 RVA 和未终止转发器字符串。
