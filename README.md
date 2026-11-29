@@ -1,1 +1,77 @@
-Type-1 Hypervisor 的 VMX 内存管理门禁需要一套可嵌入 VMM 调度器的 C++17 核验库，在装载 VMCS 的 EPTP 前对 4 级与 5 级 Intel EPT（SDM Vol. 3C Ch. 29）页表执行架构合规与跨 VM 物理隔离核验。仅提供头文件与库接口，零第三方依赖，在 -std=c++17 -Wall -Wextra -Wconversion -Werror 下零告警编译。核心要求：1）按小端序解析 64-bit EPTP（Memory Type bits 2:0 仅允许 UC=0 或 WB=6、Page-walk Length bits 5:3 取 3 表示 4 级或 4 表示 5 级、AD enable bit 6、SSS bit 7、PML4/PML5 根物理地址 bits 51:12 及保留位 63:MAXPHYADDR、11:8 必须为 0）与各级 64-bit EPT 条目（Read bit 0、Write bit 1、Execute bit 2、EMT bits 5:3、IPAT bit 6、PS bit 7 仅在 PDPTE 1GB 与 PDE 2MB 合法、Accessed bit 8、Dirty bit 9、User-mode Execute bit 10 在 MBEC 启用时生效、Physical Address bits 51:12、Suppress #VE bit 63）；2）完整实现 EPT-Misconfiguration 硬件非法组合判定与权限合成：任意层级出现 Write-Only（R=0, W=1）或保留内存类型（EMT 为 2/3/7）直接报错；当硬件配置不支持 Execute-Only 时拒绝 R=0,W=0,X=1；支持 Execute-Only 时严格核验 R=0,W=0,X=1（及 MBEC 下 User-X）页面满足 W^X 且不与 W=1 共存；校验 PS=1 大页物理地址低位对齐（1GB 低 30 位为 0、2MB 低 21 位为 0）以防地址截断；沿 PML5→PML4→PDPT→PD→PT 按位与合成最终有效权限；3）面向多 VM 的 EPTP 集合与宿主机 HPA 归属表（区分各 VM 私有 RAM、显式授权只读共享页、VMCS/Hypervisor 敏感页与 MMIO），全量遍历 GPA→HPA 映射并检出跨 VM 物理页可写别名、指向 Hypervisor 或 VMCS 敏感页的越权映射、1GB/2MB 大页低位偏移越界吞并邻接 VM 物理页、以及子级条目企图恢复父级已剥夺 W/X 权限的越权行为。提供自包含单元测试，覆盖 4/5 级 EPT 合法遍历与 MBEC Execute-Only 验证、Write-Only 与非法 EMT 误配置拦截、大页未对齐截断与跨 VM 溢出、双 VM 可写 HPA 别名及 Hypervisor 敏感页映射阻断场景。
+# VMX EPT Guard
+
+`vmx::ept` 是一个零第三方依赖、仅头文件形式的 C++17 EPT 门禁库。它在装载 EPTP 前完成 EPTP/EPT 条目严格解码、EPT-Misconfiguration 检查、4/5 级完整页表遍历、有效权限合成，以及多 VM 的宿主机物理页归属和隔离分析。
+
+## 构建与测试
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
+
+库接口通过 `#include "ept_guard.hpp"` 或 `#include "vmx/ept_guard.hpp"` 引入。CMake 接口目标为 `vmx::ept_guard`，并默认启用 `-Wall -Wextra -Wconversion -Werror`。
+
+## 单 VM 核验
+
+```cpp
+#include "ept_guard.hpp"
+
+vmx::ept::HardwareProfile hardware;
+hardware.max_phy_addr = 52;
+hardware.execute_only_supported = true;
+hardware.mbec_enabled = true;
+
+vmx::ept::EptValidator validator(hardware);
+auto result = validator.validate(eptp_raw, [](std::uint64_t hpa, std::uint64_t& value) {
+    return read_guest_physical_u64(hpa, value);
+}, vm_id);
+
+if (!result.report.ok()) {
+    for (const auto& violation : result.report.violations()) {
+        consume(vmx::ept::to_string(violation.code), violation.gpa, violation.hpa);
+    }
+}
+```
+
+`validate()` 会返回 `EptWalkResult`，其中 `mappings` 是全部 leaf 的 GPA→HPA 区间及按位与合成后的有效权限，`report` 汇总所有违规。若只需要快速失败，可提供返回 `false` 的 `MappingVisitor`。
+
+## 多 VM 隔离
+
+先用 `HpaOwnership` 登记宿主机物理页归属：
+
+```cpp
+vmx::ept::HpaOwnership ownership;
+ownership.add_private_ram(vm1, 0x10000000, 0x40000000);
+ownership.add_private_ram(vm2, 0x50000000, 0x40000000);
+ownership.add_shared_readonly(vm2, 0x10001000, 0x1000);
+ownership.add_hypervisor_sensitive(0x80000000, 0x10000);
+ownership.add_vmcs(vm1, 0x81000000, 0x1000);
+ownership.add_mmio(vm1, 0xF0000000, 0x1000);
+```
+
+然后提交 EPTP 集合：
+
+```cpp
+std::vector<vmx::ept::VmEpt> vms = {
+    {vm1, eptp_raw_vm1, reader_vm1},
+    {vm2, eptp_raw_vm2, reader_vm2},
+};
+
+vmx::ept::MultiVmValidator multi(hardware);
+auto result = multi.validate(vms, ownership);
+if (!result.report.ok()) {
+    reject_eptp_load();
+}
+```
+
+多 VM 阶段会检查：
+
+- 非本 VM 私有 RAM、未授权共享页以及 MMIO 归属不匹配；
+- 任意指向 Hypervisor/VMCS 敏感页的映射；
+- 只读共享页被任何 VM 以可写权限映射；
+- 不同 VM 在同一 HPA 上的可写别名；
+- 1GB/2MB 大页跨越 HPA 归属边界、吞并相邻 VM 物理页；
+- 单 VM 遍历阶段发现的父级 W/X 剥夺后被子级恢复的条目。
+
+默认 `ValidationPolicy::enforce_wx = true`，要求最终有效权限满足 W XOR X；默认 `require_known_hpa = true`，多 VM 核验要求每个映射 HPA 均在归属表中。
