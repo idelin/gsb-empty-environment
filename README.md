@@ -1,7 +1,103 @@
-密钥管理系统（KMS）与凭据托管准入网关在导入或审核 OpenSSH 私钥材料（`openssh-key-v1`）前，需要对其 PEM 封装、二进制长度前缀帧、密码套件与 `bcrypt_pbkdf` 衍生参数、公私钥一致性及尾部确定性填充执行静态安全审计，阻断攻击者构造超大 32 位长度字段触发解析器堆溢出、将私钥降级为明文 `ciphername="none"` 或极低 `bcrypt` 轮次削弱离线暴力破解防护、利用外层公开公钥与内层私钥不匹配实施公钥指纹欺骗，或在尾部填充区夹带隐蔽通道数据。请在当前仓库中实现一个可嵌入的 C++17 静态库（仅提供头文件与库接口，零第三方依赖，`-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警编译）：
+# OpenSSH Private Key Static Audit
 
-1. **PEM 封装、严格 Base64 解码与 `openssh-key-v1` 二进制帧边界核验**：校验严格的 `-----BEGIN OPENSSH PRIVATE KEY-----` 与 `-----END OPENSSH PRIVATE KEY-----` 边界（阻断前后夹带走私内容或重复 PEM 块）；自行实现严格 Base64 解码器，拦截非法字符、错误 `=` 填充位置以及非零末尾保留比特；校验解码后前 15 字节精确为 `"openssh-key-v1\0"`，按大端 32 位长度前缀顺序解码 `ciphername`、`kdfname`、`kdfoptions`、`uint32_be number_of_keys`、`public_keys[number_of_keys]` 与 `private_section_blob`，强制每次读取无 32/64 位回绕、`number_of_keys` 落于 `[1, max_keys]` 且全部字段精确消费至解码缓冲区末尾（拒绝尾随隐藏字节）。
-2. **加密套件、`bcrypt_pbkdf` 轮次防降级与外层公钥结构审计**：按调用方安全策略审计 `ciphername` 与 `kdfname`：生产模式下强制阻断 `ciphername == "none"` 或 `kdfname == "none"` 的未加密私钥、阻断非白名单弱加密算法（仅允许 `aes256-ctr`、`aes256-gcm@openssh.com`、`chacha20-poly1305@openssh.com`），当 `kdfname == "bcrypt"` 时解析 `kdfoptions` 中的 `salt` 字符串与 `uint32_be rounds`，拦截 `salt.size() < 16`、`rounds < policy.min_rounds`（默认 `16`，防暴力破解降级）或 `rounds > policy.max_rounds`（防 KDF CPU 耗尽）以及 `kdfoptions` 尾部多余字节；逐条解析外层 `public_keys[]`（支持 `ssh-ed25519` 严格 32 字节公钥、`ssh-rsa` 核验模数位宽 `>= 2048` 且指数 `e >= 65537` 为奇数、`ecdsa-sha2-nistp256/384` 核验未压缩 SEC1 点 `0x04` 精确长度）。
-3. **私钥段 `checkint` 一致性、公私钥绑定与 `1..N` 确定性填充防藏毒审计**：接收明文私钥段（`ciphername == "none"` 审计模式或调用方解密后传入的字节流，核验其长度为分组块长 `8`/`16` 的正整数倍），严格校验前两个大端 32 位整数 `checkint1 == checkint2`；顺序解析 `number_of_keys` 条私钥记录（`keytype`、算法私钥参数、`comment`），强制校验每条私钥与外层对应 `public_keys[i]` 的类型及公开参数逐字节一致（例如 `ssh-ed25519` 中 64 字节 `sk` 的后 32 字节必须精确等于内层 32 字节 `pk` 与外层公钥，阻断公私钥掉包欺骗）；核验全部私钥记录后的剩余填充字节长度 `< block_size` 且字节序列严格等于 `0x01, 0x02, ..., pad_len`，拦截任何非规范填充字节夹带的隐蔽载荷。
+可嵌入的 C++17 静态库，对 PEM 封装的 OpenSSH `openssh-key-v1` 私钥执行无解密依赖的静态安全审计。仅使用 C++ 标准库，无第三方依赖。
 
-交付头文件、源码、构建配置与单元测试，覆盖合法加密 `ssh-ed25519`/`ssh-rsa` `openssh-key-v1` 私钥与解密私钥段全量通过、长度字段 `0xFFFFFFFF` 溢出与尾部多字节、`bcrypt` `rounds == 4` 轮次降级与短盐值、`ciphername == "none"` 违反生产策略、`checkint1 != checkint2`、外层 `ssh-ed25519` 公钥与内层 `sk[32..63]` 不一致掉包，以及填充区含非 `0x01..0x0N` 隐蔽字节等攻防场景。
+## 审计能力
+
+- 仅接受一个精确匹配的 `-----BEGIN OPENSSH PRIVATE KEY-----` /
+  `-----END OPENSSH PRIVATE KEY-----` 块；拒绝前后夹带内容、重复块、空行和重复边界。
+- 自行实现严格 Base64：拒绝非法字符、错误长度、错误 `=` 位置及末尾非零保留位。
+- 严格校验 `"openssh-key-v1\0"` 魔数，按顺序解析全部 32 位大端长度字段，并在每次读取前检查长度是否越过缓冲区；所有字段必须精确消费到缓冲区末尾。
+- 默认生产策略拒绝 `ciphername="none"` / `kdfname="none"`，加密算法白名单固定为：
+  - `aes256-ctr`
+  - `aes256-gcm@openssh.com`
+  - `chacha20-poly1305@openssh.com`
+- 加密私钥仅接受 `bcrypt` KDF；解析并校验 `salt >= 16` 字节、轮次上下限及 `kdfoptions` 无尾随字节。
+- 外层公钥支持：
+  - `ssh-ed25519`，公钥必须精确 32 字节；
+  - `ssh-rsa`，模数至少 2048 位且为奇数，指数至少 65537 且为奇数；
+  - `ecdsa-sha2-nistp256` / `ecdsa-sha2-nistp384`，曲线名匹配且 SEC1 点为精确长度、未压缩 `0x04` 点。
+- 明文私钥段校验长度为 8/16 块长的正整数倍、双 `checkint` 一致、私钥记录数与外层一致、每条私钥与外层公钥绑定，以及尾部严格 `0x01, 0x02, ...` 填充。
+
+## 构建与测试
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+```
+
+库和测试均使用 `-std=c++17 -Wall -Wextra -Wconversion -Werror`（MSVC 使用 `/W4 /WX`）构建。
+
+## 公共接口
+
+仅需包含：
+
+```cpp
+#include "kms/openssh_key_audit.h"
+```
+
+元数据审计（不解密私钥段）：
+
+```cpp
+kms::openssh::AuditPolicy policy;
+kms::openssh::AuditReport report;
+kms::openssh::AuditError error =
+    kms::openssh::audit_pem(pem, policy, report);
+```
+
+调用方完成解密后接受全量审计（推荐用于准入网关）：
+
+```cpp
+kms::openssh::AuditError error = kms::openssh::audit_pem(
+    pem,
+    decrypted_private_section,
+    kms::openssh::cipher_block_size(report.envelope.ciphername),
+    policy,
+    report);
+```
+
+也可以独立调用：
+
+- `decode_openssh_pem`：严格 PEM/Base64 解码。
+- `parse_openssh_key_v1`：帧、密码/KDF 策略和外层公钥审计。
+- `audit_private_section`：`checkint`、公私钥绑定和填充审计。
+- `strict_base64_decode`：严格 Base64 解码器。
+
+成功时 `AuditError::code == ErrorCode::Ok`；失败时包含错误码、输入偏移和说明。全量审计成功时 `AuditReport::private_section_verified == true`。仅元数据审计时该标志保持 `false`。
+
+## 策略
+
+`AuditPolicy` 默认值适用于生产准入：
+
+- `production_mode = true`
+- `allow_plaintext_private = false`
+- `min_bcrypt_rounds = 16`
+- `max_bcrypt_rounds = 1000000`
+- `min_bcrypt_salt_bytes = 16`（实现始终保留 16 字节绝对下限）
+- `max_keys = 64`
+- `max_pem_bytes = 64 MiB`
+- `max_decoded_bytes = 48 MiB`
+- `max_field_bytes = 16 MiB`
+
+仅在明确需要审计历史明文私钥时，同时设置
+`production_mode = false` 与 `allow_plaintext_private = true`。
+
+## 安全边界
+
+该库不实现密码解密或 `bcrypt_pbkdf`，因此加密私钥的全量公私钥绑定审计要求调用方传入解密后的私钥段。未提供明文段时，只能验证容器元数据、KDF 参数和外层公钥结构，报告会明确标记私钥段未验证。
+
+## 测试覆盖
+
+单元测试构造完整 SSH 线格式密钥，覆盖：
+
+- 合法加密 `ssh-ed25519`、`ssh-rsa`、ECDSA 私钥及解密私钥段；
+- 严格 Base64 非法字符、填充和保留位；
+- PEM 前后夹带、重复块、缺失边界；
+- `0xFFFFFFFF` 长度字段和缓冲末尾尾随字节；
+- `bcrypt` 低轮次、高轮次、短盐和 KDF 尾部多余字节；
+- 明文私钥生产策略阻断与显式审计模式；
+- `checkint` 不一致、私钥段长度非法；
+- 外层 `ssh-ed25519` 公钥与内层 `sk[32..63]` 掉包；
+- 非确定性尾部填充隐蔽字节；
+- 弱 RSA、非法 RSA 指数、压缩 ECDSA 点和密钥数量边界。
