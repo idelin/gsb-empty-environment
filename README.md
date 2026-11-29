@@ -1,7 +1,86 @@
-云存储安全准入系统在导入不可信 OpenZFS 原始磁盘 vdev 镜像前，需要对其 256 KiB Vdev Label（L0–L3）、Uberblock 环形数组、128 字节 `blkptr_t`（DVA 数据虚拟地址与块校验和）以及 MOS（Meta Object Set）间接块指针树做离线防篡改审计，阻断攻击者伪造更高 `ub_txg` 的损坏 Uberblock 实施事务回滚/劫持、将 DVA 偏移指向 Vdev Label 保留区或越界地址、构造多 DVA 副本载荷不一致的双视图混淆，或在 MOS 间接块树中制造指针环路与 TXG 时序倒挂。请在当前仓库中实现一个可嵌入的 C++17 静态库（仅提供头文件与库接口，零第三方依赖，自行实现 ZFS Fletcher-4 与 SHA-256，`-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警编译）：
+# vdev_audit
 
-1. **Vdev Label 与 Uberblock 数组选举及 `zio_eck_t` 校验**：定位镜像首尾 4 份 256 KiB Vdev Label（L0/L1/L2/L3），扫描偏移 `0x20000` 起的 128 KiB Uberblock 槽位数组；校验魔数 `0x00BAB10C`（支持小端/大端自动识别）、嵌入尾部的 40 字节 `zio_eck_t`（`zec_magic == 0x210DA7AB10C7A11ULL` 及对整块清零 `zec_cksum` 后计算的 256 位 SHA-256 或 Fletcher-4 校验和），筛选出最高合法 `ub_txg` 的活跃 Uberblock，同时精准告警任何 `ub_txg` 更高但校验和失效的伪造/篡改 Uberblock。
-2. **128 字节 `blkptr_t` DVA 几何核验与多副本块校验和比对**：按 ZFS 磁盘位域解析 `blkptr_t` 中的 3 组 DVA（`vdev`、`asize`、`offset`，按 512 字节扇区加 4 MiB 标签偏移 `0x400000` 计算物理位置）、`prop` 字段（`lsize`、`psize`、`comp`、`cksum`、`type`、`lvl`、`endian`）及 `blk_cksum[4]`；强制校验 `psize <= asize`、未压缩（`comp == 2`）时 `lsize == psize`、所有非空 DVA 物理区间均严格落于 `[0x400000, image_size - 0x80000)` 且不覆盖 Vdev Label L0–L3；对 DVA 指向的物理数据重算 Fletcher-4 或 SHA-256 并与 `blk_cksum[4]` 比对，当存在多组 DVA 时校验各副本解码载荷一致（阻断多副本分歧混淆）。
-3. **MOS `objset_phys_t` 与 `dnode_phys_t` 间接块指针树审计**：从活跃 `ub_rootbp` 解码 MOS `objset_phys_t` 及 512 字节 `os_meta_dnode`（校验 `dn_type == 10 (DMU_OT_DNODE)`、`dn_nblkptr <= 3`、`dn_nlevels` 与 `dn_indblkshift` 合法），递归遍历各级间接 `blkptr_t` 树，严格强制 `lvl` 逐层递减、子块 `phys_birth <= parent.phys_birth <= ub_txg`（拦截 TXG 倒挂）、维护物理区间集合以阻断块指针自引用环路及不同树节点物理区间交叉重叠。
+`vdev_audit` 是一个零第三方依赖的 C++17 静态库，用于在导入不可信
+OpenZFS 原始 vdev 镜像前执行离线防篡改审计。库仅依赖 C++17 标准库，内置
+SHA-256、ZFS Fletcher-4、字节序安全解析以及 MOS 树遍历保护。
 
-交付头文件、源码、构建配置与单元测试，覆盖合法 ZFS vdev 镜像（含多版本 Uberblock、Fletcher-4/SHA-256 `blkptr_t` 与多层 MOS）通过、高 TXG 伪造 Uberblock 校验和篡改、DVA 越界/覆盖 Label 区、双 DVA 副本载荷不一致、间接块指针环路以及子块 `birth_txg` 超过父块等攻防场景。
+## 构建
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
+
+库目标为 `vdev_audit`，并提供 CMake alias
+`vdev_audit::vdev_audit`。编译采用：
+
+```text
+-std=c++17 -Wall -Wextra -Wconversion -Werror
+```
+
+## API
+
+```cpp
+#include "vdev_audit.h"
+
+auto report = vdev_audit::audit(image.data(), image.size());
+if (!report.ok) {
+    for (const auto& finding : report.findings) {
+        // finding.severity / finding.code / finding.message
+    }
+}
+```
+
+也可调用 `vdev_audit::audit_file(path, options)`。`AuditReport` 提供：
+
+- 四份 Vdev Label 的扫描统计与全部 Uberblock 候选。
+- 通过 `zio_eck_t` 校验的最高 `ub_txg` 活跃 Uberblock。
+- 高于活跃 TXG 但校验失败的伪造候选列表。
+- MOS 审计统计：间接块、数据块、已核验 DVA 副本数。
+- 带稳定 `FindingCode`、镜像偏移、label/slot/DVA 编号和攻击者 TXG 的
+  结构化告警。
+
+## 审计范围
+
+- 定位首部 L0/L1 与尾部 L2/L3 四份 256 KiB Label，扫描每个 Label 内
+  `0x20000` 起的 128 KiB Uberblock 环，默认按 1 KiB 槽位、128 槽解析。
+- 自动识别 Uberblock 的小端/大端魔数 `0x00BAB10C`，校验槽尾 40 字节
+  `zio_eck_t`（魔数 `0x210DA7AB10C7A11`；整槽清零 `zec_cksum` 后计算
+  SHA-256 或 Fletcher-4）。
+- 解析 128 字节 `blkptr_t` 的 3 组 DVA、属性、256 位块校验和及 birth；
+  物理偏移按 `0x400000 + (dva.offset << 9)` 计算。
+- 强制 `psize <= asize`、未压缩时 `lsize == psize`、DVA vdev 匹配、
+  区间不越界且不覆盖首尾 Label 保留区。
+- 对每个非空 DVA 独立重算 Fletcher-4/SHA-256，并逐字节比较所有副本载荷。
+- 从 `ub_rootbp` 读取 `objset_phys_t` 的 512 字节 `os_meta_dnode`，校验
+  `dn_type == DMU_OT_DNODE (10)`、`dn_nblkptr <= 3`、`dn_nlevels` 与
+  `dn_indblkshift`。
+- 递归检查 MOS 间接树：`lvl` 逐层递减、子块
+  `phys_birth <= parent.phys_birth <= ub_txg`，并用物理区间集合拦截自引用
+  环路、兄弟节点交叉和任意跨节点重叠。
+
+## 设计边界
+
+- 静态库面向单 vdev 原始镜像；`AuditOptions::required_vdev` 默认是 0。
+- MOS 元数据块必须是未压缩块（`comp == 2`），否则无法在不引入压缩库的
+  前提下解析间接指针。普通数据块允许压缩，但仍核验其物理副本校验和与
+  一致性。
+- 嵌入式块指针与 gang 块不属于本审计器的 MOS 路径；遇到时会显式报错，
+  不会静默跳过。
+- `AuditOptions::max_tree_depth`、`max_blocks`、`max_findings` 用于限制
+  恶意镜像导致的资源消耗。
+
+## 测试
+
+`tests/test_vdev_audit.cpp` 内置确定性的 ZFS 镜像生成器，不使用外部样本
+或第三方测试框架，覆盖：
+
+- 多版本 Uberblock、大小端、Fletcher-4/SHA-256、多层 MOS 合法镜像。
+- 高 TXG 伪造 Uberblock 校验和篡改。
+- DVA 越界与覆盖尾部 Label。
+- 双 DVA 副本载荷不一致。
+- 间接块指针自引用环路。
+- 兄弟节点物理区间交叉重叠。
+- 子块 `phys_birth` 超过父块。
+- `psize/asize`、`lsize/psize` 几何破坏及非法 `os_meta_dnode`。
