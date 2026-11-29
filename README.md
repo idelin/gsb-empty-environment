@@ -5,3 +5,37 @@ eBPF 程序安全准入平台与内核加载前置校验器在将不可信的 `.
 3. **`INT` 位域、`STRUCT`/`UNION` 成员布局、`ARRAY` 尺寸与 `DATASEC` 重叠审计**：对 `BTF_KIND_INT` 校验 `nr_bits` 落于 `1..128` 且 `bits_offset + nr_bits <= size * 8`；递归计算每个非指针类型的精确字节/比特尺寸，拦截 `BTF_KIND_ARRAY` 的 `nelems * elem_size` 溢出；对 `BTF_KIND_STRUCT`/`BTF_KIND_UNION` 依据 `kflag`（`info >> 31`）正确解码每个成员的 `bit_offset` 与 `bitfield_size`（`kflag == 1` 时低 24 位为位偏移、高 8 位为位域宽），强制校验 `bit_offset + effective_member_bits <= struct_size * 8`（无溢出，拦截位域或嵌套成员越出结构体尾），并对 `STRUCT` 校验成员位偏移单调不减且不重叠；对 `BTF_KIND_DATASEC` 校验所有 `btf_var_secinfo` 的 `[offset, offset + size)` 严格落于 `datasec.size` 内且两两互不重叠。
 
 交付头文件、源码、构建配置与单元测试，覆盖合法复杂 BTF（含嵌套结构体位域、数组、函数原型、指针自引用结构体与 `DATASEC`）全量通过、字符串表缺失尾 NUL 与 `name_off` 越界、`TYPEDEF`/`STRUCT` 值引用环路（同时确认经 `PTR` 自引用合法放行）、`INT` 与 `STRUCT` `kflag == 1` 位域溢出结构体尾、`ARRAY` 乘法溢出，以及 `DATASEC` 变量区间重叠等攻防场景。
+
+## 实现与使用
+
+公共接口位于 `include/btf_audit.h`，实现位于 `src/btf_audit.cpp`。调用方只需提供不可信 BTF 镜像的只读字节区间：
+
+```cpp
+#include "btf_audit.h"
+
+btf_audit::AuditResult result =
+    btf_audit::audit(image.data(), image.size());
+if (!result.ok()) {
+    // result.status、result.error_offset、result.message 可直接用于拒绝加载
+}
+```
+
+审计按以下顺序执行，任一阶段失败即返回，不会进入内核加载路径：
+
+1. 24 字节小端头、分段边界/对齐/互不重叠、字符串表 NUL 终止。
+2. 全部类型顺序解码、精确载荷消费、`info` 保留位、名称偏移和类型引用范围。
+3. 排除 `PTR` 边的三色 DFS 值依赖环检测。
+4. 非递归拓扑尺寸计算，拦截数组乘法溢出及未知尺寸值成员。
+5. `INT` 位域、`STRUCT`/`UNION` 布局和 `DATASEC` 区间重叠检查。
+
+BTF 不编码指针宽度；本审计器面向 eBPF/LP64 目标，将 `PTR` 固定为 64 位参与结构体成员边界计算。
+
+构建与测试：
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+```
+
+测试集覆盖 19 种标准 kind 的合法复杂镜像，以及头/字符串、值环、指针自引用、整数与结构位域越界、数组乘法溢出和 `DATASEC` 重叠/越界场景。
