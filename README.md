@@ -1,0 +1,7 @@
+终端安全取证与数据库引擎准入防护模块在打开不可信 SQLite3 原始 `.db` 文件前，需要对其 100 字节文件头、B-Tree 内部页/叶子页拓扑、大记录 Overflow 溢出页链以及空闲页链表（Freelist）执行底层二进制审计，阻断攻击者构造 B-Tree 页指针环路引发查询死循环、利用页内 Cell 区间重叠或跨记录交叉共享 Overflow 页触发堆越界破坏，或将活跃数据页同时挂入 Freelist 制造幽灵页（UAF）篡改。请在当前仓库中实现一个可嵌入的 C++17 静态库（仅提供头文件与库接口，零第三方依赖，`-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警编译）：
+
+1. **100 字节 SQLite3 文件头与 B-Tree 页内 Cell 防重叠核验**：校验魔数 `"SQLite format 3\0"`、`page_size`（512–32768 的 2 的幂次，或 `1` 表示 65536）、`reserved_space`（`usable_size = page_size - reserved_space >= 480`）、`db_size_in_pages * page_size == file_size` 及 `text_encoding (1..3)`；实现 SQLite 1–9 字节大端 Varint 解码器，从 Page 1（偏移 100 起）及 `sqlite_schema` 引用的全部表/索引 `rootpage` 解析 B-Tree 页头（`0x02`/`0x05`/`0x0A`/`0x0D`），核验所有 Cell 指针落于 `[cell_content_area, usable_size)`、Cell 字节区间互不重叠且不覆盖页头与指针数组。
+2. **B-Tree 跨页指针环路与跨树页共享阻断**：递归遍历全部内部页（`0x02`/`0x05`）的子页号与 `right_most_pointer`，校验所有子页号严格落于 `[2, db_size_in_pages]`，维护全局已访问 B-Tree 页集合与当前 DFS 祖先栈，严格拦截任何自引用/跨层 B-Tree 环路以及不同表/索引 B-Tree 交叉共享同一物理页的恶意布局。
+3. **Overflow 溢出链交叉与 Freelist 幽灵页一致性审计**：按 SQLite3 规范计算每个 Cell 的本地载荷上限（区分 Table Leaf 与 Index Leaf/Interior 公式），对超出本地上限的记录沿 4 字节 `next_overflow_page` 追踪完整溢出链，校验链长与剩余字节精确匹配、无溢出环路且任意两条记录绝不共享同一溢出页；从文件头 `first_freelist_trunk_page` 遍历 Freelist Trunk 与 Leaf 页，校验 Trunk 链无环、`leaf_count <= (usable_size - 8) / 4`、总空闲页数精确等于文件头 `freelist_page_count`，并核验 Freelist 集合与全部活跃 B-Tree 页及 Overflow 页完全无交集（阻断幽灵页冲突）。
+
+交付头文件、源码、构建配置与单元测试，覆盖合法 SQLite3 数据库（含多层 B-Tree、多页 Overflow 链与 Freelist）通过、B-Tree 内部页环路、页内 Cell 重叠、双记录交叉共享 Overflow 页与溢出环路、Freelist 计数失配以及活跃页混入 Freelist 幽灵页等攻防场景。
