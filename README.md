@@ -1,1 +1,94 @@
-TiKV/Percolator 在标准两阶段提交基础上引入 Async Commit 与 1PC 优化以降低提交延迟：Async Commit 在 Prewrite 阶段把所有 Secondary Keys 列表写入 Primary Lock，并让每个参与分片依据自身 `max_ts`（曾服务过的最大读时间戳）返回 `min_commit_ts >= max(start_ts+1, max_ts+1)`，只要所有锁写入成功且 `max(min_commit_ts) <= max_commit_ts` 即可在写入 Primary Commit 记录前向客户端返回提交成功；但若在 Commit 阶段发生协调者崩溃，后续读事务遇到残留锁时必须能仅靠检查所有 Secondary Locks 确定性推导出事务最终状态（全部 Secondary 存在锁或已提交则按 `max(all_min_commit_ts)` 提交，任意一个 Secondary 既无锁又无对应 `start_ts` 的提交/回滚记录则必须回滚，且遇到非 Async Commit 锁或过期锁需严格区分）。为分布式事务存储交付可导入的零外部依赖 Go Percolator Async Commit 与 1PC 协调引擎包。规则：1）维护多 Region 分片的 MVCC 三列存储（`Lock`/`Write`/`Default`）与各自单调 `max_ts` 追踪器，所有快照读必须推进目标分片的 `max_ts`（除明确带 `min_commit_ts` 约束的特殊检查外）；2）实现 Prewrite 冲突检测：检查是否存在 `commit_ts >= start_ts` 的较新写入、已存在锁或本事务 `Rollback` 保护记录；Async Commit 模式下各分片计算 `min_commit_ts = max(client_min_commit_ts, shard.max_ts + 1)`，若超过 `max_commit_ts` 必须显式降级为普通 2PC（清除 `use_async_commit` 标记）；3）实现单分片 1PC 快速路径：仅当全部写键落在同一分片且无冲突、且计算出的 `commit_ts <= max_commit_ts` 时直接原子写入 `Write` 列不落 `Lock` 列；4）实现崩溃恢复 `ResolveLock` 状态机：遇到 Primary Async Commit 锁时并发检查全部 Secondary Keys，严格区分“全部已锁/已提交 -> 计算最终 `commit_ts` 并提交”“任一缺失且非已提交 -> 回滚所有键并写回滚保护”“遇到已写 `Rollback` -> 全量回滚”，并防止回滚后又被延迟到达的 Prewrite 复活（Protected Rollback）；5）提供单元测试覆盖 `max_ts` 推进维持外部一致性、超 `max_commit_ts` 降级、1PC 原子性、协调者崩溃后并发读者恢复竞争与延迟 Prewrite 防复活。
+# Percolator Async Commit / 1PC Engine
+
+一个零外部依赖、可直接导入的 Go 包，提供内存版多分片 Percolator 协调器，覆盖 Async Commit、单分片 1PC、确定性崩溃恢复与 Protected Rollback。
+
+## 能力
+
+- 多 `Shard` MVCC 存储：每片独立维护 `Lock`、`Write`、`Default` 三列和单调 `max_ts`。
+- 所有普通快照读都推进目标分片 `max_ts`；仅显式携带 `min_commit_ts` 的约束检查跳过推进。
+- Prewrite 检查 `commit_ts >= start_ts` 的更新、已有锁、以及相同 `start_ts` 的回滚保护记录。
+- Async Commit 按分片计算 `min_commit_ts = max(client_min_commit_ts, start_ts+1, shard.max_ts+1)`，主锁记录完整 Secondary 列表。
+- 当 `max(all_min_commit_ts) > max_commit_ts` 时显式降级普通 2PC，并清除主锁和协调器的 async 标记。
+- 单分片且时间戳不越界时，1PC 在 Shard 锁内原子写入 `Write`/`Default`，完全不产生 `Lock`。
+- `ResolveLock` 对 Primary Async Commit 锁并发检查全部 Secondary：
+  - 全部为同事务锁或已有同 `start_ts` 提交记录：按 `max(all_min_commit_ts)` 提交。
+  - 任一 Secondary 既无锁也无提交/回滚记录：回滚全部键并写入 Protected Rollback。
+  - 任一 Secondary 已有同 `start_ts` 回滚记录：回滚全部键。
+- 非 Async 主锁不会用 Secondary 状态推断提交；未过期时返回 `ErrLockPending`，过期后走受保护的普通 2PC 回滚。
+- 回滚标记保留在 `Write` 列，相同 `start_ts` 的延迟 Prewrite 会返回 `ErrProtectedRollback`。
+
+## 快速开始
+
+```go
+package main
+
+import (
+	"fmt"
+
+	percolator "prescreen.local/ps-052bfcd546"
+)
+
+func main() {
+	store := percolator.NewStore("region-0", "region-1")
+	_ = store.PinKey("account:1", "region-0")
+	_ = store.PinKey("account:2", "region-1")
+
+	txn := store.Begin(100)
+	prewrite, err := txn.Prewrite(
+		[]percolator.WriteIntent{
+			percolator.PutIntent("account:1", []byte("alice")),
+			percolator.PutIntent("account:2", []byte("bob")),
+		},
+		percolator.PrewriteOptions{
+			UseAsyncCommit:    true,
+			ClientMinCommitTS: 100,
+			MaxCommitTS:       1000,
+		},
+	)
+	if err != nil {
+		panic(err)
+	}
+	if !prewrite.UseAsyncCommit {
+		panic(prewrite.FallbackReason)
+	}
+
+	commit, err := txn.Commit()
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(commit.CommitTS)
+}
+```
+
+## 崩溃恢复
+
+`CommitOptions.LeaveLocks` 用于模拟协调者在向客户端返回 Async Commit 成功后、写入 Primary Commit 记录前崩溃：
+
+```go
+commit, err := txn.CommitWithOptions(percolator.CommitOptions{LeaveLocks: true})
+// commit.LocksRemain == true
+
+resolved, err := store.ResolveLock(txn.StartTS())
+// resolved.Outcome == percolator.ResolveCommitted
+// resolved.CommitTS == max(all lock min_commit_ts)
+```
+
+普通读遇到残锁时会自动调用 `ResolveLock`。多个读者并发恢复同一事务时，以 `start_ts` 为粒度串行化，最终只有一个读者执行提交/回滚，其余调用得到 `ResolveNoop`，但都能看到同一结果。
+
+## 关键约定
+
+- `MaxCommitTS == 0` 表示不设上限。
+- `TTL <= 0` 表示锁不因时间过期。
+- 普通 2PC 主锁未提交且未过期时，恢复返回 `ErrLockPending`，不会依据 Secondary 锁猜测提交。
+- Async 主锁带完整 Secondary 列表；Secondary 锁记录各自分片的 `min_commit_ts`。
+- 本包为内存参考实现，Prewrite 在本进程内以有序 Shard 锁原子落锁；跨进程持久化、网络重试和 TSO 服务应由上层提供。
+
+## 测试
+
+```bash
+go test ./...
+go test -race ./...
+go vet ./...
+```
+
+测试覆盖 `max_ts` 推进与外部一致性、Async 超限降级、1PC 原子无锁提交、跨分片并发恢复竞争、缺失 Secondary 回滚、Protected Rollback、非 Async/过期锁区分、Primary Commit 后续恢复与删除操作。
