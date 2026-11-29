@@ -1,0 +1,7 @@
+软件供应链制品库与恶意文件网关在接收不可信 ZIP/ZIP64 压缩包前，需要对其 EOCD、ZIP64 扩展记录、中央目录头（CDH）与本地文件头（LFH）执行双视图一致性与物理布局安全审计，阻断攻击者利用 CDH 与 LFH 元数据分歧绕过安全查杀（双视图差异攻击）、在文件首尾夹带多态文件载荷（Polyglot）、构造多个条目物理区间重叠的压缩炸弹，或借路径穿越（ZIP Slip）与符号链接覆盖宿主敏感文件。请在当前仓库中实现一个可嵌入的 C++17 静态库（仅提供头文件与库接口，零第三方依赖，自行实现 IEEE CRC32，`-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警编译）：
+
+1. **EOCD / ZIP64 EOCD 逆向定位与前后 Polyglot 走私拦截**：从文件尾逆向定位标准 EOCD（`0x06054B50`）并校验 `comment_length` 精确抵达 EOF（拒绝尾随未声明字节）；当存在 ZIP64 EOCD Locator（`0x07064B50`）或标准字段为 `0xFFFF`/`0xFFFFFFFF` 哨兵值时，解析 56 字节起跳的 ZIP64 EOCD Record（`0x06064B50`）并核验两者一致性；校验中央目录区间 `[cd_offset, cd_offset + cd_size)` 严格位于 EOCD 之前且无 64 位回绕，同时校验首个 LFH 偏移必须为 0（拦截前置 PDF/ELF Polyglot 隐藏前缀）。
+2. **CDH（`0x02014B50`）与 LFH（`0x04034B50`）双视图精确比对**：逐条解析中央目录并跳转至对应 LFH，正确解包 ZIP64 Extra Field（Header ID `0x0001`）中的 64 位 `uncompressed_size`、`compressed_size` 与 `local_header_offset`；严格比对 CDH 与 LFH 的压缩方式、通用标志位（正确处理 Bit 3 Data Descriptor 延迟长度语义）、`crc32`、`compressed_size`、`uncompressed_size` 与原始文件名完全一致，拦截任何双视图篡改；对 `STORED (0)` 方式条目重算载荷 IEEE CRC32 并校验 `compressed_size == uncompressed_size`。
+3. **物理区间跨区重叠、ZIP Slip 与压缩炸弹比率审计**：收集全部条目的精确物理占用区间（含 LFH、文件名、Extra、压缩数据与可选 Data Descriptor）以及中央目录/EOCD 区间，排序后严格拦截任何两段物理区间重叠或越界；审计所有文件名并阻断 `..` 目录穿越、绝对路径 `/`、Windows 盘符与反斜杠、重复规范化路径覆盖及 UNIX 符号链接外部属性（`0120000 << 16`）；统计单条目与全局压缩膨胀比及累计解压总大小，拦截超阈值的压缩炸弹。
+
+交付头文件、源码、构建配置与单元测试，覆盖合法标准 ZIP 与 ZIP64 归档全量通过、CDH 与 LFH 文件名/CRC/尺寸双视图分歧、前置/尾部 Polyglot 隐藏载荷、双条目物理数据区重叠、ZIP Slip 路径穿越与同名覆盖以及高压缩比炸弹拦截等攻防场景。
