@@ -1,7 +1,70 @@
-云主机性能剖析与内核安全监控平台在解析从不可信租户节点回传的 Linux `perf.data`（`PERFILE2` 格式）原始二进制文件前，需要对其文件头、属性段（`attrs`）、数据事件流（`data`）与扩展特征节区（Feature Sections）做离线安全审计，阻断攻击者构造 `perf_event_header.size == 0` 死循环、事件记录跨出 `data` 节区触发越界读、属性/数据/特征三区物理重叠、或伪造 `PERF_RECORD_MMAP2` 越界路径与倒退时间戳污染安全取证视图。请在当前仓库中实现一个可嵌入的 C++17 静态库（仅提供头文件与库接口，零第三方依赖，`-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警编译）：
+# perf.data 离线安全审计库
 
-1. **104 字节 `perf_file_header` 与三区物理布局防重叠核验**：校验 8 字节小端魔数 `"PERFILE2"`、`size == 104`、`attr_size >= 16`、`attrs` (`offset`, `size`)、`data` (`offset`, `size`)、`event_types` (`offset`, `size`) 以及 256 位 `adds_features` 位图；校验所有非空节区及紧随 `data` 之后的全部置位 Feature Section 描述符表（每个置位 bit 对应一个 16 字节 `(offset, size)` `perf_file_section`）均不覆盖 104 字节文件头、无 64 位回绕、不超出文件长度且两两物理区间互不重叠。
-2. **`attrs` 节区与 `perf_event_attr` ID 映射表校验**：按 `attr_size` 遍历 `attrs` 中的全部 `(perf_event_attr, perf_file_section ids)` 项，校验 `attr.size <= attr_size`、每条非空 `ids` 节区落于文件内且长度为 8 字节倍数、提取全部唯一 `sample_id`（拒绝重复 `sample_id` 混淆）。
-3. **`data` 节区 `perf_event_header` 事件流严格解析与安全审计**：自 `data.offset` 起顺序解析全部事件记录（8 字节 `perf_event_header`: `uint32 type`、`uint16 misc`、`uint16 size`）：严格拦截：(a) `size < 8`（特别是 `size == 0` 死循环攻击）、`size` 未按 8 字节对齐或越出 `data.offset + data.size` 边界；(b) 对 `PERF_RECORD_MMAP (1)` 与 `PERF_RECORD_MMAP2 (10)` 校验 `addr + len` 无 64 位回绕、文件名以 `\0` 结尾且不含非法控制字符或越界长度，标记同时具备写+执行权限（`prot & (PROT_WRITE|PROT_EXEC) == 6`）的可疑匿名可执行内存映射；(c) 对 `PERF_RECORD_COMM (3)` 与 `PERF_RECORD_FORK (7)` 校验定长字段边界与字符串 NUL 终止；(d) 对启用 `sample_id_all` 的事件校验尾部时间戳不发生异常倒退或越界截断。
+面向云主机性能剖析与内核安全监控平台的 C++17 静态库。它只读取内存中的
+`perf.data`（`PERFILE2`）字节，不写文件、不依赖第三方库，用于在解析不可信租户
+节点回传数据之前执行有界、严格的安全审计。
 
-交付头文件、源码、构建配置与单元测试，覆盖合法 `PERFILE2`（含 `attrs`、`data` 与 Feature Sections）全量解析、`perf_event_header.size == 0` 与越界截断拦截、`attrs`/`data`/Feature 物理区间重叠、重复 `sample_id` 混淆、`MMAP2` 地址回绕与 W+X 匿名段告警以及 `COMM` 缺失 NUL 越界等攻防场景。
+## 审计内容
+
+- `perf_file_header`：检查小端 `PERFILE2` 魔数、104 字节头长度、
+  `attr_size >= 16`、`attrs`/`data`/`event_types` 描述符与 256 位
+  `adds_features` 位图。
+- 物理布局：所有非空主节区、Feature Section 描述符表、以及每个置位 bit 对应的
+  Feature Section 都必须不覆盖文件头、无 `offset + size` 64 位回绕、不越过文件
+  尾，并且两两物理区间不重叠。
+- `attrs`：按 `attr_size + 16` 的步长遍历属性记录，检查 `perf_event_attr.size`
+  不超过头部 `attr_size`，检查 ID 映射表边界和 8 字节对齐，并拒绝重复
+  `sample_id`。
+- `data`：从 `data.offset` 到 `data.offset + data.size` 顺序解析每条
+  `perf_event_header`。`size < 8`（包括零长度死循环）、非 8 字节对齐、跨越
+  `data` 边界都会立即失败。
+- `PERF_RECORD_MMAP` / `PERF_RECORD_MMAP2`：检查固定字段边界、`addr + len`
+  64 位回绕、路径在记录负载内 NUL 终止且不含控制字符。MMAP2 的匿名
+  `PROT_WRITE|PROT_EXEC` 映射会记录为告警。
+- `PERF_RECORD_COMM` / `PERF_RECORD_FORK`：检查定长字段边界；COMM 名称必须
+  在去掉 `sample_id_all` 尾部后仍以 NUL 终止。
+- `sample_id_all`：按首个启用该选项的属性的 `sample_type` 解析尾部布局，
+  校验尾部不被截断；存在 `PERF_SAMPLE_TIME` 时要求时间戳不倒退。
+
+W+X 匿名映射和 ID 映射表与其他节区的物理重叠属于告警，不会让 `ok()` 变为
+`false`；其余检查均为致命错误，审计在首个致命错误处停止。`PERF_RECORD_SAMPLE`
+本身只做头部边界检查，不解析其内部 sample 字段。
+
+## API
+
+```cpp
+#include "perf_data_audit.h"
+
+std::vector<uint8_t> bytes = load_untrusted_perf_data();
+perf_audit::AuditReport report = perf_audit::audit(bytes);
+if (!report.ok()) {
+    const perf_audit::AuditIssue* issue = report.first_error();
+    // issue->code, issue->offset, issue->detail
+}
+for (const perf_audit::EventRecord& event : report.events) {
+    if (event.mmap && event.mmap->writable_executable &&
+        event.mmap->anonymous) {
+        // 可疑匿名 W+X 映射
+    }
+}
+```
+
+主要公开类型：`PerfFileHeader`、`AttrRecord`、`FeatureSection`、
+`EventRecord`、`MmapRecord`、`CommRecord`、`ForkRecord`、`AuditIssue`、
+`AuditReport`、`ErrorCode`。输入缓冲区在 `audit()` 返回后即可释放。
+
+## 构建与测试
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
+ctest --test-dir build --output-on-failure
+```
+
+库与测试均使用 `-std=c++17 -Wall -Wextra -Wconversion -Werror` 编译。也可关闭
+测试构建：`-DPERF_DATA_AUDIT_BUILD_TESTS=OFF`。
+
+测试覆盖：合法全量文件解析、零长度/越界/未对齐事件、截断事件头、
+`attrs`/`data`/Feature/描述符表重叠、64 位回绕、非法属性尺寸、重复
+`sample_id`、ID 表越界/非对齐、MMAP2 地址回绕、W+X 匿名映射告警、
+COMM 缺失 NUL、路径控制字符、时间戳倒退与 `sample_id` 尾部截断。
