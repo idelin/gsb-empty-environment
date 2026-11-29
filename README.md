@@ -1,7 +1,76 @@
-多租户容器编排控制面与沙箱隔离审计系统在准入嵌套 Linux User Namespace 配置快照前，需要对各层级命名空间的 `uid_map`/`gid_map` 映射表、`setgroups` 控制状态及父子继承树执行静态安全核验，阻断攻击者通过重叠或回绕的 `inside_id`/`outside_id` 区间破坏双射映射、在嵌套子命名空间中将任意内部 ID 传递映射回宿主机特权 `uid 0` 或受保护系统账号（`0..999`）、绕过 `setgroups=deny` 约束丢弃补充组实施权限提升（CVE-2014-8989 类型），或令不同租户容器的映射范围落入重叠的宿主机 subuid/subgid 区间造成跨租户文件属主碰撞。请在当前仓库中实现一个可嵌入的 C++17 静态库（仅提供头文件与库接口，零第三方依赖，`-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警编译）：
+# usns_audit — 嵌套 User Namespace 静态安全审计库
 
-1. **`uid_map`/`gid_map` 区间语法、32 位溢出与双射无重叠核验**：解析每个命名空间最多 340 条的 `uid_map` 与 `gid_map` 映射条目 `(uint32_t inside_id, uint32_t outside_id, uint32_t length)`；严格拦截空映射、超过 340 条上限、`length == 0`、`inside_id + length` 或 `outside_id + length` 发生 32 位回绕，以及覆盖内核保留无效值 `0xFFFFFFFF`（`INVALID_UID`/`INVALID_GID`）的区间；在同一命名空间的同一张映射表内，分别对所有 `inside` 区间与所有 `outside` 区间执行扫描线重叠检测，强制两两严格不相交（保证单射与逆映射唯一）。
-2. **多层命名空间父子树闭包、父空间覆盖与 `setgroups` 策略审计**：构建以初始宿主命名空间（`init_user_ns`）为根的有向树，彻底阻断父引用环路、悬空父 ID 及超过内核最大嵌套深度（32 层）的配置；对每个非根命名空间的每条映射区间，核验其 `outside` 区间 `[outside_id, outside_id + length)` 必须 100% 被直接父命名空间已映射的 `inside` 区间并集覆盖（阻断映射父空间中不存在的越权 ID）；对非特权（`has_cap_setgid == false`）创建的命名空间，强制核验若写入 `gid_map` 则 `setgroups` 必须为 `deny` 且仅允许映射创建者自身有效 GID，拦截未禁用 `setgroups` 时的组逃逸配置。
-3. **全链路宿主机 ID 递推解析、特权宿主 ID 泄漏与跨租户隔离核验**：实现高效的多级区间投影算法，将任意深层嵌套命名空间中所有有效 `inside` 区间逐层向上归约至 `init_user_ns` 的宿主机真实 UID/GID 区间集合；依据调用方安全策略（受保护宿主机特权 UID/GID 列表如 `0` 及 `[0, 1000)`、以及各租户隔离分组的授权宿主 ID 池），精准拦截任何可传递解析至受保护宿主机 ID 的越权泄漏，以及不同租户命名空间子树解析到宿主机后产生非空交集的跨租户 UID/GID 碰撞。
+面向多租户容器编排控制面的可嵌入 C++17 静态库，在准入嵌套 Linux User
+Namespace 配置快照前，对 `uid_map`/`gid_map`、`setgroups` 策略及父子继承树
+执行静态安全核验。零第三方依赖，仅使用 C++17 标准库。
 
-交付头文件、源码、构建配置与单元测试，覆盖合法 3 层嵌套多租户 User Namespace 全量隔离通过、`inside_id + length` 32 位回绕与覆盖 `0xFFFFFFFF`、`outside` 区间自重叠、子空间引用父空间未映射 ID、非特权 `gid_map` 未设 `setgroups=deny`、3 层嵌套深处隐蔽映射回宿主机 `uid 0` 以及双租户宿主 subuid 区间重叠等系统安全场景。
+## 构建与测试
+
+```sh
+cmake -S . -B build
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
+
+库目标 `usns_audit` 与测试目标均以
+`-std=c++17 -Wall -Wextra -Wconversion -Werror` 编译，零告警通过
+（Apple clang 21）。产物为静态库 `libusns_audit.a`，对外仅暴露
+`include/usns_audit/` 下的头文件接口。
+
+## 模块与接口
+
+统一头文件：`include/usns_audit/usns_audit.hpp`
+
+- `map_validator.hpp`
+  - `parse_map_text`：解析 `inside outside length` 三列文本，非法行报
+    `SyntaxError` 并跳过。
+  - `validate_map_table`：单表全量校验——空表 `EmptyMap`、超过
+    `MAX_MAP_ENTRIES=340` 条 `TooManyEntries`、`length==0`（`ZeroLength`）、
+    `inside_id+length`/`outside_id+length` 的 32 位回绕
+    （`InsideWrapAround`/`OutsideWrapAround`，全程使用 `uint64_t` 运算）、
+    覆盖保留值 `0xFFFFFFFF`（`INVALID_UID`/`INVALID_GID`，
+    `InvalidIdCovered`），以及对 inside/outside 两组半开区间分别做扫描线
+    重叠检测（`InsideOverlap`/`OutsideOverlap`），保证单射与逆映射唯一。
+  - `merge_intervals` / `is_fully_covered` / `intervals_intersect`：
+    归一化区间并集、并集覆盖判定与相交判定。
+- `namespace_tree.hpp`
+  - `validate_namespace_tree`：构建以 `init_user_ns` 为根的有向树，拦截
+    重复 ID（`DuplicateNamespaceId`）、无根/多根（`NoRoot`/`MultipleRoots`）、
+    悬空父引用（`DanglingParent`）、父链环路（`ParentCycle`，三色 DFS）、
+    嵌套深度超过 `MAX_NS_DEPTH=32`（`DepthExceeded`）；对每个非根节点，
+    核验每条映射的 outside 区间必须被直接父命名空间 inside 区间并集 100%
+    覆盖（`ParentCoverageViolation`）；对 `has_cap_setgid==false` 的非特权
+    命名空间，写入 `gid_map` 时强制 `setgroups=deny`（`SetgroupsRequired`，
+    对应 CVE-2014-8989 类提权）且仅允许把创建者自身有效 GID 以长度 1
+    映射到自身（`UnprivilegedGidRestriction`）。
+- `id_resolver.hpp`
+  - `IdResolver::resolve_to_host`：多级区间投影，把任意深层命名空间的
+    inside 区间沿父链逐段切分、平移并合并，归约到 `init_user_ns` 的宿主机
+    真实 UID/GID 区间集合（结果为排序、互不相交的归一化半开区间）。
+- `policy_audit.hpp`
+  - `audit_policy`：依据 `SecurityPolicy` 拦截可递推至受保护宿主 ID 的
+    泄漏（`ProtectedHostIdLeak`，如 `0` 与 `[0,1000)`）、超出租户授权
+    subuid/subgid 池（`TenantPoolViolation`），以及不同租户子树解析到
+    宿主机后的非空交集（`CrossTenantOverlap`，跨租户文件属主碰撞）。
+  - `audit_snapshot`：一站式门面，按“单表校验 → 树结构/覆盖/setgroups
+    校验 → 全链路宿主机解析与策略审计”的顺序执行，收集全部问题后返回。
+
+## 审计问题模型
+
+所有接口返回 `AuditResult`，其 `issues` 为 `AuditIssue` 列表，每项携带
+`AuditCode`、命名空间 ID、`IdKind`、区间起止、租户名与人类可读细节；
+`AuditResult::ok()` 与 `has_code()` 便于调用方做准入判定。
+
+## 单元测试覆盖
+
+`tests/test_audit.cpp`（自带极简断言框架，无第三方依赖）覆盖：
+
+1. 合法三层嵌套双租户快照全量隔离通过，并校验宿主机递推解析结果；
+2. `inside_id+length` 32 位回绕及覆盖 `0xFFFFFFFF`（含 outside 侧）；
+3. outside 区间自重叠破坏双射、inside 自重叠、相邻半开区间合法；
+4. 子命名空间引用父空间未映射 ID 的覆盖违规；
+5. 非特权 `gid_map` 未设 `setgroups=deny` 及越权 GID 映射；
+6. 三层嵌套深处隐蔽映射回宿主机 `uid 0` 的特权泄漏与租户池逃逸；
+7. 双租户宿主机 subuid 区间重叠的跨租户碰撞；
+8. 340 条上限、空表、零长度、悬空父引用、32 层深度上限、父链环路与
+   文本解析语法错误等边界场景。
