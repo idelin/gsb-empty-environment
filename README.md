@@ -1,8 +1,103 @@
-Android 设备固件安全发布门禁在刷写或审核 GKI（Generic Kernel Image）`boot.img` v3/v4 与配套 `vendor_boot.img` v3/v4 镜像前，需要对其原始二进制头部、4KB 页对齐节区边界、内核启动参数（`cmdline`/`bootconfig`）以及 `vendor_boot` 多段 Ramdisk 表做离线完整性与安全策略审计，阻断攻击者利用畸形节区尺寸回绕、尾部附加未声明隐藏载荷、篡改 `cmdline` 注入 `androidboot.selinux=permissive` / `init=/evil` 禁用 SELinux 强制模式、或构造重叠的 `vendor_ramdisk_table` 偏移覆盖启动配置。请在当前仓库中实现一个可嵌入的 C++17 静态库（仅提供头文件与库接口，零第三方依赖，`-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警编译）：
+# Android GKI Boot Image Security Auditor
 
-1. **`boot.img` v3/v4（魔数 `"ANDROID!"`）头部与 4KB 页对齐布局核验**：校验 8 字节魔数 `"ANDROID!"`、`header_version`（仅允许 `3` 或 `4`）、`header_size`（v3 为 1580，v4 为 1584，校验 `<= 4096`）、`kernel_size`、`ramdisk_size`、`os_version`（解包主/次/补丁版本与安全补丁年月并校验不低于防回滚基线）、1536 字节 `cmdline`（必须以 `\0` 终止）以及 v4 的 `signature_size`；按固定 4096 字节页对齐公式计算 Header、Kernel、Ramdisk 与 v4 Boot Signature 四段精确物理区间，拒绝任何 32/64 位回绕、越界或声明总页之外存在未授权的非零尾部隐藏载荷。
-2. **`vendor_boot.img` v3/v4（魔数 `"VNDRBOOT"`）与 `vendor_ramdisk_table` 防重叠审计**：校验 8 字节魔数 `"VNDRBOOT"`、`header_version`（3 或 4）、`page_size`（2048–65536 的 2 的幂次）、`vendor_ramdisk_size`、`dtb_size`、`dtb_addr`、`cmdline`（2048 字节以 `\0` 终止）及 v4 扩展字段（`vendor_ramdisk_table_size`/`entry_num`/`entry_size >= 108`、`bootconfig_size`）；遍历 `vendor_ramdisk_table` 全部条目，校验每条 `(ramdisk_size, ramdisk_offset, ramdisk_type, ramdisk_name)` 均严格落于 `[0, vendor_ramdisk_size)` 内、互不重叠、无重名冲突且所有条目尺寸总和精确等于 `vendor_ramdisk_size`。
-3. **安全启动 `cmdline` 与 `bootconfig` 降级参数拦截**：解析 `boot.img` `cmdline`、`vendor_boot` `cmdline` 与 v4 `bootconfig`（校验末尾 12 字节 `"#BOOTCONFIG
-"` 魔数、长度与 32 位字节累加校验和），严格拦截任何试图关闭安全机制的恶意参数注入：`androidboot.selinux=permissive`/`enforcing=0`、`androidboot.veritymode=disabled`/`logging`、`init=` 覆盖、`nokaslr` 或嵌入非法控制字符。
+这是一个可嵌入的 C++17 静态库，用于在刷写或审核前离线校验 Android GKI
+`boot.img` v3/v4 与 `vendor_boot.img` v3/v4。实现只依赖 C++ 标准库，
+不执行镜像内容，也不依赖 Android 或第三方解析库。
 
-交付头文件、源码、构建配置与单元测试，覆盖合法 `boot.img` v4 + `vendor_boot.img` v4 全量校验、`vendor_ramdisk_table` 区间重叠与总长失配、`bootconfig` 校验和篡改、`cmdline` 注入 `androidboot.selinux=permissive`/`nokaslr` 拦截、安全补丁级别回滚以及尾部隐藏载荷检测等场景。
+## 审计能力
+
+- `boot.img` v3/v4 固定 4 KiB 页布局、头部字段、`os_version` 防回滚基线、
+  1536 字节 `cmdline` 终止符，以及 v4 Boot Signature 边界。
+- `vendor_boot.img` v3/v4 变长页大小、头部字段、2048 字节 `cmdline`，
+  以及 v4 Ramdisk 表、DTB 与 bootconfig 的声明区间。
+- `vendor_ramdisk_table` 条目范围、类型、名称唯一性、区间重叠和尺寸总和。
+- `cmdline` 与 v4 `bootconfig` 的安全参数拦截。
+- bootconfig 20 字节尾部中的 12 字节 `#BOOTCONFIG\n` 魔数、payload 长度和
+  32 位逐字节累加校验和。
+- 所有尺寸运算使用 64 位带溢出检查的页对齐计算；同时检查节区页内填充和
+  声明总页之后的非零隐藏载荷。
+
+危险参数匹配不区分 ASCII 大小写，覆盖：
+
+- `androidboot.selinux=permissive|disabled|0`
+- `enforcing=0`
+- `androidboot.veritymode=disabled|logging|off`
+- `init=` / `androidboot.init=`
+- `nokaslr`
+- `cmdline` 和 `bootconfig` 中的非法控制字符
+
+## 构建
+
+```sh
+cmake -S . -B build -DBUILD_TESTING=ON
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+```
+
+库目标为 `android_boot_audit`，别名目标为
+`android_boot_audit::android_boot_audit`。库和测试均以
+`-std=c++17 -Wall -Wextra -Wconversion -Werror` 编译。
+
+## 接口
+
+公共头文件为 `include/android_boot_audit/audit.h`。核心入口是
+`android_boot_audit::ImageAuditor`：
+
+```cpp
+#include <android_boot_audit/audit.h>
+
+android_boot_audit::AuditPolicy policy;
+policy.minimum_os_version.major = 6;
+policy.minimum_os_version.minor = 1;
+policy.minimum_os_version.patch = 0;
+policy.minimum_os_version.security_patch_year = 2025;
+policy.minimum_os_version.security_patch_month = 1;
+
+android_boot_audit::ImageAuditor auditor(policy);
+
+const auto boot = auditor.AuditBootImage(boot_bytes);
+const auto vendor = auditor.AuditVendorBootImage(vendor_bytes);
+if (!boot.report.ok() || !vendor.report.ok()) {
+  // 逐条读取 report.issues：code、offset、message。
+}
+
+const auto firmware = auditor.AuditFirmware(
+    boot_bytes.data(), boot_bytes.size(),
+    vendor_bytes.data(), vendor_bytes.size());
+```
+
+每个审计结果同时包含 `AuditReport` 和解析后的镜像信息：
+
+- `BootImageInfo`：版本、尺寸、OS 版本、cmdline，以及 Header/Kernel/Ramdisk/
+  Signature 的精确物理区间。
+- `VendorBootImageInfo`：页大小、DTB 地址与尺寸、cmdline、Ramdisk 表、
+  bootconfig 区间，以及每个 Ramdisk 条目的解析结果。
+
+`AuditReport::ok()` 等价于没有 issue。`AuditReport::has(code)` 可用于让上层
+门禁按错误类型做策略分流。所有 issue 都带有镜像内字节偏移。
+
+## 严格性说明
+
+- v3/v4 `boot.img` 的 `header_size` 必须分别为 1580/1584；页大小固定为
+  4096。
+- v3/v4 `vendor_boot.img` 的 `header_size` 必须分别为 2112/2128，页大小
+  必须是 2048 到 65536 之间的 2 的幂且能容纳头部。
+- v4 `vendor_ramdisk_table_size` 必须精确等于
+  `entry_num * entry_size`，`entry_size` 至少为 108。
+- 非空 DTB 必须提供非零 `dtb_addr`。
+- 所有页对齐填充必须为零；声明总尺寸之后只允许全零填充，任何非零字节都会
+  作为隐藏载荷拒绝。
+- `bootconfig` 的 12 字节魔数位于节区最后 12 字节，长度和校验和字段紧邻其前。
+
+## 测试
+
+`tests/audit_tests.cpp` 构造完整原始二进制夹具，覆盖：
+
+- 合法 `boot.img` v4 与 `vendor_boot.img` v4 全量审计；
+- v3 兼容布局；
+- Ramdisk 表区间重叠与尺寸总和失配；
+- bootconfig 校验和及长度篡改；
+- `cmdline`/bootconfig 的 SELinux、verity、`init=`、`nokaslr` 注入；
+- 安全补丁级别回滚；
+- 页内隐藏载荷与声明总页之后的 Non-zero 尾部载荷；
+- 非法头部尺寸和非法控制字符。
