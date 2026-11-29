@@ -1,1 +1,70 @@
-Prometheus PromQL 对时序指标的求值并非简单的差值除以时间，其核心语义包含四处令无数自研监控引擎算出错误告警的精细规范：1）陈旧标记（Staleness Marker，特殊 NaN 位模式 `0x7ff0000000000002`）与默认 5 分钟回溯窗口（`lookbackDelta`）：瞬时向量查询在时间戳 `t` 向前查找 `(t - lookbackDelta, t]` 内最新样本，如果该最新样本是 Staleness NaN，则该时间序列必须立刻从结果中剔除（即使 10 秒前还有正常数值，绝不可跳过 Staleness 往前找！），而普通用户 NaN 则保留为 NaN 值；2）`rate()` / `increase()` 计数器重置与边界外推（Extrapolation）：在区间 `(t - range, t]` 内收集所有非陈旧样本（少于 2 个样本不输出！），遍历相邻样本若 `cur < prev` 判定发生进程重启计数器重置，累加上一个完整计数增量并加上 `cur`；更关键的是**边界外推校正**：当首尾样本距离窗口左右边界存在空隙时，按 Prometheus 精确公式计算平均采样间隔 `avgInterval = (lastTs - firstTs) / (n - 1)`，将首尾外推距离分别钳制在 `1.1 * avgInterval` 内，且对计数器左边界若推算值会跌破 `0` 则截断至距零点时间（防止重启前无数据段被过度外推拉爆速率！）；3）`irate()` 仅取窗口内最后两个样本计算瞬时斜率（处理重置但不做外推）；4）标签匹配聚合（`sum`/`avg`/`max`/`min`/`topk` 配合 `by(...)` / `without(...)`）与二元向量匹配（One-to-One、Many-to-One `group_left`、一对多冲突报错）。为可观测性查询引擎交付可导入的零外部依赖 Go PromQL 核心求值包。规则：1）精确实现 IEEE-754 Staleness NaN 位模式识别、`lookbackDelta` 瞬时向量选择及范围矩阵选取；2）精确实现 Prometheus `rate()`、`increase()`（含多次计数器重置、1.1x 平均间隔钳制及零点截断外推）与 `irate()`、`delta()`；3）实现标签分组聚合（`by`/`without`、`sum`/`avg`/`min`/`max`/`count`/`topk`）与向量二元运算（含 `on`/`ignoring`、`group_left`/`group_right` 及多对多冲突检测）；4）提供单元测试对照 Prometheus 权威数值验证 Staleness 阻断回溯、计数器多次重置与零点截断外推、少于 2 样本不输出及 `group_left` 匹配。
+# PromQL Core Evaluator
+
+零外部依赖的 Go PromQL 核心求值包。它不绑定具体 TSDB，直接对内存中的
+`Matrix`/`Vector` 求值，适合嵌入可观测性查询引擎。
+
+包实现了 Prometheus 中最容易被简化实现弄错的语义：
+
+- Staleness Marker 使用精确 IEEE-754 位模式 `0x7ff0000000000002` 识别；瞬时向量
+  在 `(t-lookbackDelta, t]` 内选择最新样本，最新样本为 Staleness NaN 时立即剔除，
+  不会继续向前回溯。普通 NaN 保留为 NaN。
+- 范围向量为 `(t-range, t]`，过滤 Staleness Marker；`rate()` / `increase()` 处理
+  多次计数器重置、`1.1 × avgInterval` 外推阈值、零点半间隔修正及计数器零点截断。
+  少于两个非陈旧样本时不输出。
+- `irate()` 只使用最后两个不同时间戳的样本，处理重置但不外推；`delta()` 使用
+  与 `rate()` 相同的外推框架，但不做计数器重置修正。
+- 支持 `sum` / `avg` / `min` / `max` / `count` / `topk` 聚合及 `by` / `without`
+  分组；`topk` 保留原始标签。
+- 支持向量二元运算的 `on` / `ignoring`、`group_left` / `group_right`，并对
+  未显式声明的多对多匹配返回错误。
+
+时间戳统一为 Unix 毫秒（`int64`），与 Prometheus 内部时间单位一致。
+
+## 快速开始
+
+```go
+package main
+
+import (
+	"fmt"
+	"time"
+
+	promql "prescreen.local/ps-d199119272"
+)
+
+func main() {
+	set := promql.Matrix{{
+		Labels: promql.Labels{promql.MetricName: "requests_total", "job": "api"},
+		Samples: []promql.SamplePoint{
+			{T: 10_000, V: 100},
+			{T: 20_000, V: 150},
+		},
+	}}
+
+	engine := promql.NewEngine() // 默认 lookbackDelta = 5m
+	instant := engine.InstantVector(set, 20_000)
+	fmt.Println(instant[0].V) // 150
+
+	rate := engine.Rate(set, 20_000, 20*time.Second)
+	fmt.Println(rate[0].V) // 5
+}
+```
+
+## 主要 API
+
+- `Engine.InstantVector` / `SelectInstantVector`
+- `Engine.RangeVector` / `SelectRangeVector`
+- `Rate` / `Increase` / `Delta` / `IRate` / `IDelta` 及对应的 `*Vector` 函数
+- `Aggregate` / `EvalAggregation`，配合 `Aggregation{Op: ..., By: ..., Without: ..., K: ...}`
+- `VectorBinary`，配合 `VectorMatching{On: ..., Ignoring: ..., GroupLeft: ..., GroupRight: ...}`
+
+详细语义与边界条件见各导出函数的 GoDoc。
+
+## 验证
+
+```bash
+go test ./...
+```
+
+测试覆盖 Staleness 阻断回溯、开区间边界、计数器多次重置、零点截断与外推阈值、
+少于两个样本不输出、`topk` 标签保留、`group_left` / `group_right` 及多对多冲突。
