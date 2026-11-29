@@ -5,3 +5,28 @@ macOS 磁盘镜像取证与终端准入网关在挂载不可信 APFS（Apple Fil
 3. **多卷 `APSB` 与文件扩展区（`J_OBJ_FILE_EXTENT`）跨卷重叠及隔离违例检测**：解析容器内引用的全部卷超级块（魔数 `APSB`、`fs_index`、`root_tree_oid`、`omap_oid`），沿卷文件目录 B-Tree 提取所有文件物理扩展区 `[phys_block_num, phys_block_num + block_count)`；严格检测：(a) 任意扩展区超出容器总块数或发生 64 位回绕；(b) 两个不同卷（`APSB`）引用了重叠的物理块区间（跨卷信息泄漏/写污染）；(c) 任意数据扩展区回指覆盖 `NXSB`、检查点或 B-Tree 元数据块。
 
 交付头文件、源码、构建配置与单元测试，覆盖合法最小 APFS 容器+OMAP+APSB 构造与全量验证、Fletcher-64 单字节篡改检测、B-Tree 键/值区重叠与节点环路阻断、跨卷扩展区交叉重叠及元数据块覆写等攻防场景。
+
+## 构建与测试
+
+```sh
+cmake -S . -B build
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+```
+
+静态库目标为 `apfs_audit`，公共接口位于 `include/apfs_audit/apfs_audit.h`。所有目标均使用 C++17，并启用 `-Wall -Wextra -Wconversion -Werror`，无第三方运行时依赖。
+
+## 公共接口
+
+- `fletcher64(block, block_size)`：按 APFS 规范计算 Fletcher-64，计算时将前 8 字节校验和字段视为零。
+- `verifyChecksum(block, block_size)`：验证块内保存的 Fletcher-64 校验和。
+- `auditImage(image)` / `auditImage(image, size)`：审计完整原始镜像，返回类型化错误、卷信息、扩展区和受保护元数据块。
+
+## 已覆盖的防护
+
+- NXSB 魔数、4096–65536 的 2 次幂块大小、镜像容量、检查点边界、对象头和校验和。
+- 容器与卷 OMAP 的固定长 B-Tree、TOC 边界、键/值偏移、记录重叠、`(oid,xid)` 严格升序、层级递减和 OID/物理块环路。
+- 多卷 APSB 发现、卷 OMAP 与文件树解析。
+- `J_OBJ_FILE_EXTENT` 的 64 位回绕、容器越界、跨卷物理块重叠，以及对 NXSB、检查点、OMAP 和 B-Tree 元数据块的覆写检测。
+
+单元测试在内存中构造最小多卷 APFS 镜像，并覆盖合法镜像、单字节篡改、B-Tree 偏移破坏、节点环路、扩展区越界/回绕、跨卷重叠和元数据覆写场景。
