@@ -1,7 +1,49 @@
-企业域认证网关在验证 Kerberos v5（RFC 4120 / MS-PAC）颁发的 `AS-REP`（APPLICATION 11）与 `TGS-REP`（APPLICATION 13）及服务端 `AP-REQ` 票据时，需要阻断非规范 BER 长度混淆、黄金票据时间窗伪造以及白银票据篡改 PAC（Privilege Attribute Certificate）特权组 SID 实施的权限提升。请在当前仓库中实现一个可导入的 Go 包（仅提供可导入的 Go 包接口，零第三方依赖，仅使用 Go 标准库，通过 `go test -race`）：
+# Kerberos gateway validation
 
-1. **Kerberos v5 ASN.1 DER 严格解码与票据结构校验**：按 RFC 4120 精确解析 `AS-REP`/`TGS-REP`（APPLICATION 11/13）、`Ticket`（APPLICATION 1）及 `EncTicketPart`（APPLICATION 3），强制校验 `pvno == 5`、`msg-type`（11/13）与上下文标签 `[0]`..`[10]` 严格升序；拒绝非最短定长编码、不定长编码、多余前导零整数、未定义 `etype` 以及消息尾部多余字节；解析 `flags`（32 位 `TicketFlags` BIT STRING）、`cname`/`sname`（`PrincipalName`）与 `crealm`/`srealm` 并禁止控制字符与空组件。
-2. **票据时间窗、时钟偏移与续期边界强约束**：实现 `authtime`、`starttime`（缺省回退 `authtime`）、`endtime`、`renew-till` 的严格 `KerberosTime`（`YYYYMMDDHHMMSSZ`）解析与时间窗核验，强制执行：(a) 可配置最大时钟偏移（默认 300 秒）内满足 `starttime - skew <= now <= endtime + skew`；(b) `endtime > starttime` 且单张票据生命周期不得超过策略上限；(c) 仅当 `TicketFlags` 置位 `renewable`（bit 8）时才允许存在 `renew-till` 且须满足 `renew-till >= endtime`；(d) 拦截 `postdated`（bit 6）与 `invalid`（bit 7）未激活票据及 `nonce` 不匹配的响应重放。
-3. **PAC（MS-PAC `AD-WIN2K-PAC` Type 128）双签名与权限防伪造验证**：从 `EncTicketPart.authorization-data` 解包 `AD-IF-RELEVANT`（Type 1）中的 `AD-WIN2K-PAC`（Type 128），按小端序解析 `PACTYPE` 头（`cBuffers`、`Version == 0`）及 `PAC_INFO_BUFFER` 目录（校验各缓冲区偏移 8 字节对齐、无重叠、无越界），提取 `LOGON_INFO`（Type 1）、`CLIENT_INFO`（Type 10，核对 `ClientId` 与 `authtime` 及客户端主体名一致）、`SERVER_CHECKSUM`（Type 6）与 `PRIVSVR_CHECKSUM`（Type 7）；在将两个校验和值清零后的规范化 PAC 字节流上分别使用服务密钥与 KDC 密钥（`HMAC-SHA1-96-AES256` / `HMAC-SHA256` 常量时间比对）完成双签名验签，阻断仅持有服务密钥篡改特权 SID 的白银票据与无有效 KDC 签名的伪造 PAC。
+Zero-dependency Go package (`formal.local/w30-1fab1aecc5`) for strict Kerberos v5
+and MS-PAC verification. Only the Go standard library is used.
 
-交付 Go 包源码与 `go test -race` 单元测试，覆盖合法 `AS-REP`/`TGS-REP` 与双签 PAC 验签、非规范 BER 长度/尾部走私字节拒绝、超期/未生效/伪造 `renew-till` 拦截、篡改 PAC `LOGON_INFO` 保留有效 `SERVER_CHECKSUM` 伪造 `PRIVSVR_CHECKSUM` 的白银票据阻断，以及 `CLIENT_INFO` 主体名不匹配与缓冲区重叠越界检测。
+## API
+
+- `ParseASREP`, `ParseTGSREP`, `ParseKDCReply`, `ParseTicket`, `ParseAPReq`
+  enforce canonical DER, APPLICATION/msg-type pairing, strict context-tag
+  ordering, known etypes, and trailing-byte rejection.
+- `ParseEncTicketPart` plus `EncTicketPart.Validate(TicketPolicy)` enforce the
+  ticket window, 300-second default skew, lifetime cap, renewable/postdated/
+  invalid rules, and `renew-till >= endtime`.
+- `ParseEncKDCRepPart` plus `ValidateKDCResponse` bind encrypted reply parts to
+  the request nonce, service principal, and outer reply.
+- `EncTicketPart.PAC` / `ExtractPAC` unwrap `AD-IF-RELEVANT` and
+  `AD-WIN2K-PAC`; `ParsePAC` validates the little-endian PACTYPE directory.
+- `VerifyPAC` binds `ClientId` to `authtime` and `CLIENT_INFO.Name` to the
+  principal, then verifies `SERVER_CHECKSUM` and `PRIVSVR_CHECKSUM` in constant
+  time over the canonical PAC with both signature values zeroed. Both keys are
+  mandatory.
+
+The PAC APIs accept pre-derived checksum keys (`Kc`) directly. During
+verification, an AES long-term key is also accepted: the package derives `Kc`
+for key usage 17 using RFC 3961/3962 (and RFC 8009 for AES128/SHA-256), then
+tries both forms. `DeriveKerberosChecksumKey` exposes that derivation for
+callers that want to cache `Kc`.
+
+```go
+reply, err := kerberos.ParseTGSREP(token)
+if err != nil { /* reject */ }
+
+ticket, err := kerberos.ParseEncTicketPart(decryptedTicket)
+if err != nil { /* reject */ }
+if err := ticket.Validate(kerberos.TicketPolicy{Now: time.Now()}); err != nil {
+	/* reject expired, not-yet-valid, or over-long ticket */
+}
+
+pac, err := ticket.PAC()
+if err != nil { /* reject */ }
+_, err = kerberos.VerifyPAC(pac, ticket.AuthTime, ticket.CName,
+	kerberos.PACVerifyOptions{ServiceKey: serviceKc, KDCKey: kdcKc})
+```
+
+Run the concurrency-enabled suite with:
+
+```sh
+go test -race ./...
+```
