@@ -1,0 +1,7 @@
+macOS 终端安全代理在审核不可信动态库（`.dylib`）与可执行文件的导出符号表前，需要离线解析 Mach-O 64 位二进制中的 `LC_DYLD_EXPORTS_TRIE`（或 `LC_DYLD_INFO_ONLY` 导出区）压缩前缀树（Exports Trie），阻断恶意样本利用畸形子节点偏移构造 Trie 有向图环路导致动态链接器死循环、利用超长 ULEB128 触发整数溢出、或构造重导出（Re-export）越界 `ordinal` 与指向非可执行段/越界地址的导出符号实施符号劫持与内存破坏。请在当前仓库中实现一个可嵌入的 C++17 静态库（仅提供头文件与库接口，零第三方依赖，`-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警编译）：
+
+1. **Exports Trie 原始字节边界与严格 ULEB128 解码**：验证 `LC_DYLD_EXPORTS_TRIE`（`dataoff`, `datasize`）完全落在 `__LINKEDIT` 物理区间内；实现严格 10 字节上限 ULEB128 解码器（拒绝超长编码、64 位溢出与截断）；从根节点（偏移 0）出发递归遍历前缀树，维护当前递归路径上的活跃偏移栈与最大深度上限（如 128），严格阻断任何子节点偏移回指祖先节点或自身构成的 Trie 环路（以及共享子图导致指数级符号名展开的 Trie 膨胀炸弹）。
+2. **Terminal Info（`terminalSize > 0`）按标志精确解包与越界核验**：当节点 `terminalSize > 0` 时，校验 `[pos, pos + terminalSize)` 不越出 Trie 边界且全部字节被精确消费完毕（拒绝未消费残留字节）：按 `EXPORT_SYMBOL_FLAGS_KIND_MASK`（`REGULAR=0`、`THREAD_LOCAL=1`、`ABSOLUTE=2`）与附加标志（`WEAK_DEFINITION=0x04`、`REEXPORT=0x08`、`STUB_AND_RESOLVER=0x10`）解码：(a) `REEXPORT` 模式下校验 `lib_ordinal` 在已加载 `LC_LOAD_DYLIB` 索引范围内（`1..dylib_count`），提取可选重导出别名以 `\0` 终止；(b) `STUB_AND_RESOLVER` 模式下校验 `stub_offset` 与 `resolver_offset` 均严格落于合法可执行 `__TEXT` 节区内；(c) `REGULAR` 模式下校验 `symbol_offset` 落于合法映射段虚拟范围内，拒绝指向未映射间隙或溢出。
+3. **边标签字符串规范性与符号唯一性审计**：对每个节点的 `childCount` 条出边解析以 `\0` 结尾的边标签字符串与 ULEB128 子节点偏移，拒绝空边标签（导致无限递归或重复符号）、非法控制字符、子节点偏移越出 `datasize`、以及最终展开后出现重复同名导出符号的多义性覆盖攻击。
+
+交付头文件、源码、构建配置与单元测试，覆盖合法 Regular/Reexport/StubAndResolver Exports Trie 解析、Trie 子节点环路阻断、空边标签与 DAG 指数展开炸弹拦截、越界 `lib_ordinal`、`terminalSize` 未消费截断以及导出偏移落于未映射区域等攻防场景。
