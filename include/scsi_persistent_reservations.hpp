@@ -1,0 +1,6 @@
+#ifndef SCSI_PERSISTENT_RESERVATIONS_HPP
+#define SCSI_PERSISTENT_RESERVATIONS_HPP
+
+#include "persistent_reservations.hpp"
+
+#endif // SCSI_PERSISTENT_RESERVATIONS_HPP

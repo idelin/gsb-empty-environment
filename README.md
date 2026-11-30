@@ -1,1 +1,143 @@
-高可用共享块存储集群与 SAN 服务端依赖 SCSI-3 SPC-4 Persistent Reservations（`PR IN` / `PR OUT`）实现主备节点脑裂隔离（IO Fencing）；由于规范同时存在 6 种预留类型（`Write Exclusive`、`Exclusive Access`、`Write Exclusive - Registrants Only`、`Exclusive Access - Registrants Only`、`Write Exclusive - All Registrants`、`Exclusive Access - All Registrants`）、单调递增的 32 位 `PRgeneration` 以及 `REGISTER`/`RESERVE`/`RELEASE`/`CLEAR`/`PREEMPT`/`PREEMPT AND ABORT` 六大动作，一旦在 All-Registrants 持有者注销转移、空键抢占或跨 I_T Nexus 冲突矩阵上出错，就会发生脑裂双写。为共享块存储目标端交付可嵌入的零外部依赖 C++17 头文件与库接口（须以 `-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警编译）。要求：1）维护按 `I_T Nexus` 索引的 64 位 `ReservationKey` 注册表、当前预留状态（持有者 Nexus 或 All-Registrants 标记 + 预留类型）与 `PRgeneration` 计数器（仅在 `REGISTER`/`CLEAR`/`PREEMPT`/`PREEMPT AND ABORT` 实际改变注册表时递增，单纯 `RESERVE`/`RELEASE` 不递增）；2）严格实现 SPC-4 全部 `PR OUT` 动作：`REGISTER` 与 `REGISTER AND IGNORE EXISTING KEY`（未注册键写 0 忽略，已注册键写 0 注销并按规则释放或转移 All-Registrants 预留）、`RESERVE`（未注册者报 `RESERVATION_CONFLICT`，同持有者同键同类型幂等成功，异类型报冲突）、`RELEASE`、`CLEAR`（清空全部注册与预留并向其他注册者生成 `UNIT_ATTENTION: RESERVATIONS_PREEMPTED`）、`PREEMPT` 与 `PREEMPT AND ABORT`（精确移除目标 `ServiceActionReservationKey` 对应的全部注册并在命中当前持有者时原子接管预留，All-Registrants 下以 0 键抢占移除除己方外全部注册者）；3）实现完整的 SPC-4 I/O 访问控制矩阵：给定任意 `I_T Nexus` 与命令类别（`READ`/`WRITE`/`UNMAP`/`TEST_UNIT_READY`/`INQUIRY`），严格按当前预留类型与注册状态返回放行或 `RESERVATION_CONFLICT`；4）支持 `APTPL`（Activate Persist Through Power Loss）持久化快照序列化与模拟掉电重启恢复（`APTPL=0` 重启清空，`APTPL=1` 保留全部注册键与预留状态）。单元测试须覆盖 6 种预留类型读写矩阵、All-Registrants 最后注册者注销释放、`PREEMPT` 原子切换及 `APTPL` 掉电恢复。
+# SPC-4 Persistent Reservations
+
+零外部依赖、可嵌入的 C++17 SCSI-3 SPC-4 Persistent Reservations
+实现。每个 `spc4::PersistentReservations` 实例表示一个逻辑单元（LU），
+保存该 LU 的 I_T Nexus 注册表、当前预留以及 32 位 `PRgeneration`。
+
+## 文件与构建
+
+- `include/persistent_reservations.hpp`：完整头文件实现，可直接嵌入。
+- `include/spc4/persistent_reservations.hpp`、`include/scsi_persistent_reservations.hpp`：兼容转发头。
+- `src/persistent_reservations.cpp`：静态库编译单元。
+- `tests/test_persistent_reservations.cpp`：CTest 单元测试。
+
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+```
+
+库目标为 `persistent_reservations::persistent_reservations`。GCC/Clang
+构建时对库和测试统一启用：
+
+```text
+-std=c++17 -Wall -Wextra -Wconversion -Werror
+```
+
+## 基本用法
+
+```cpp
+#include "persistent_reservations.hpp"
+
+using namespace spc4;
+
+PersistentReservations lun;
+const ITNexus host_a{0x100, 0x200};
+const ITNexus host_b{0x101, 0x200};
+const ReservationKey key_a = 0xA001;
+const ReservationKey key_b = 0xB001;
+
+lun.register_nexus(host_a, key_a);
+lun.register_nexus(host_b, key_b);
+
+// host_a 建立 All-Registrants 预留。
+lun.reserve(host_a, key_a,
+            ReservationType::ExclusiveAccessAllRegistrants);
+
+// I/O fencing 检查。
+if (lun.check_access(host_b, CommandClass::Write) == Status::Good) {
+    // 允许写。
+}
+
+// 接管 host_a 的预留，并把 host_a 的全部注册精确移除。
+auto takeover = lun.preempt(host_b, key_b, key_a);
+```
+
+`PrOutRequest`/`process()` 提供与 SCSI CDB 字段一一对应的底层接口：
+`reservation_key`、`service_action_reservation_key`、`type` 和 `aptpl`。
+也可以使用 `register_nexus`、`reserve`、`release`、`clear`、`preempt`、
+`preempt_and_abort` 等类型安全便捷方法。
+
+## 预留类型
+
+| 枚举 | SPC-4 Type | 名称 |
+| --- | ---: | --- |
+| `WriteExclusive` | `01h` | Write Exclusive |
+| `ExclusiveAccess` | `03h` | Exclusive Access |
+| `WriteExclusiveRegistrantsOnly` | `05h` | Write Exclusive - Registrants Only |
+| `ExclusiveAccessRegistrantsOnly` | `06h` | Exclusive Access - Registrants Only |
+| `WriteExclusiveAllRegistrants` | `07h` | Write Exclusive - All Registrants |
+| `ExclusiveAccessAllRegistrants` | `08h` | Exclusive Access - All Registrants |
+
+`TEST UNIT READY` 和 `INQUIRY` 不受数据预留限制。其余命令的访问矩阵如下：
+
+| 类型 | 持有者读 | 持有者写 | 其他注册者读 | 其他注册者写 | 未注册者读 | 未注册者写 |
+| --- | --- | --- | --- | --- | --- | --- |
+| Write Exclusive | 允许 | 允许 | 允许 | 冲突 | 允许 | 冲突 |
+| Exclusive Access | 允许 | 允许 | 冲突 | 冲突 | 冲突 | 冲突 |
+| Write Exclusive - RO | 允许 | 允许 | 允许 | 允许 | 允许 | 冲突 |
+| Exclusive Access - RO | 允许 | 允许 | 允许 | 允许 | 冲突 | 冲突 |
+| Write Exclusive - AR | 允许 | 允许 | 允许 | 允许 | 允许 | 冲突 |
+| Exclusive Access - AR | 允许 | 允许 | 允许 | 允许 | 冲突 | 冲突 |
+
+`WRITE` 与 `UNMAP` 使用相同的写权限判断。All-Registrants 预留没有单一
+持有者，所有当前注册的 I_T Nexus 都是持有者。
+
+## 状态与代次
+
+- 注册表以 `ITNexus{initiator_port, target_port}` 为键，值为 64 位
+  `ReservationKey`。
+- 非 All-Registrants 预留记录唯一持有者 Nexus；All-Registrants 预留只记录类型
+  和 `all_registrants` 标记。
+- `PRgeneration` 只在 `REGISTER`、`REGISTER AND IGNORE EXISTING KEY`、
+  `CLEAR`、`PREEMPT`、`PREEMPT AND ABORT` 真实改变注册表时递增。
+- `RESERVE`、`RELEASE`、幂等 `REGISTER`、未命中目标的 `PREEMPT` 均不递增。
+- All-Registrants 下，最后一名注册者注销会释放预留；仍有注册者时预留转移到
+  剩余所有注册者。
+- `CLEAR` 和实际移除注册的 `PREEMPT` 会为被移除且非请求方的 Nexus 排队
+  `UnitAttention::ReservationsPreempted`。
+
+`registrations()`、`reservation()`、`report()` 和 `generation()` 可读取
+PR IN 所需状态；`take_unit_attention()` 与 `drain_unit_attentions()` 消费
+待处理的 Unit Attention。
+
+## APTPL 掉电恢复
+
+APTPL 遵循 SPC-4 的“最后收到的有效 APTPL 位”规则。REGISTER 成功时会记录
+请求中的 APTPL 值；其他动作忽略该位。显式切换可使用 `set_aptpl()`。
+
+```cpp
+// 注册并激活 APTPL。
+lun.register_nexus(host_a, key_a, false, true);
+
+// 掉电前保存非易失快照。
+const std::string nvram = lun.snapshot();
+
+// 重新上电：APTPL=1 时恢复注册、预留和 PRgeneration。
+PersistentReservations rebooted =
+    PersistentReservations::from_snapshot(nvram);
+
+// 也可以原位重启；失败时返回 false 且原状态不变。
+bool restored = lun.load_snapshot(nvram);
+```
+
+快照为带 magic、版本和 trailer 的不透明小端二进制格式，不依赖 JSON、
+Boost 或文件系统。APTPL=0 的快照在上电恢复后会得到空注册表、无预留，
+`PRgeneration` 从 0 开始；APTPL=1 时完整保留注册键、预留类型、持有者或
+All-Registrants 标记以及 `PRgeneration`。
+
+## 测试覆盖
+
+单元测试覆盖：
+
+- 6 种预留类型的持有者/注册者/未注册者读写及 `UNMAP`/`TUR`/`INQUIRY` 矩阵；
+- `REGISTER` 的注册、改键、幂等、零键忽略、IGNORE EXISTING KEY；
+- All-Registrants 最后注册者注销释放和任意注册者 RELEASE；
+- `PREEMPT` 命中/未命中持有者、重复目标键、All-Registrants 零键抢占；
+- `PREEMPT AND ABORT` 状态与 abort 标记；
+- `CLEAR` 清理及 `RESERVATIONS_PREEMPTED` Unit Attention；
+- `PRgeneration` 单调递增边界；
+- APTPL=0 清空、APTPL=1 恢复、最后 APTPL 值和快照损坏拒绝。
+
+实例本身不内置互斥锁；共享同一 LU 的多线程调用方应串行化
+`process()`/`check_access()`。
