@@ -1,0 +1,4 @@
+@PACKAGE_INIT@
+
+include("${CMAKE_CURRENT_LIST_DIR}/xfs_ag_allocatorTargets.cmake")
+check_required_components(xfs_ag_allocator)
