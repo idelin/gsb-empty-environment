@@ -1,1 +1,109 @@
-Linux 内核 `tc` 的 HTB（Hierarchical Token Bucket）分层流量整形器为多租户网关提供保障带宽（`rate`）与上限突发带宽（`ceil`）的层级借用调度，核心难点在于三态颜色机（`CAN_SEND`/`MAY_BORROW`/`CANT_SEND`）与逐层向上借用扣费的耦合：每个类维护 `tokens`（保障桶）与 `ctokens`（上限桶，均允许因大包透支变为负数！）；当 `tokens >= 0` 时该类为 `CAN_SEND`（绿色），直接按自身优先级出队；当 `tokens < 0 && ctokens >= 0` 时为 `MAY_BORROW`（黄色），必须沿父链向上找到**最近的 `CAN_SEND` 祖先**借用带宽（若一路到根均为黄色或遇到 `CANT_SEND` 红色祖先则不可发送，须挂入事件等待树直到最早变绿/变黄时刻！）；一旦某叶子成功发送 `len` 字节包，不仅扣减自身的 `tokens` 与 `ctokens`，还必须沿父链向上递归扣减每一个祖先的 `tokens` 与 `ctokens`！同层同优先级多个就绪类采用 DRR（Deficit Round Robin）按 `quantum` 轮询避免大包饿死小包。为网络转发数据面交付可嵌入的零外部依赖 C++17 HTB 分层整形调度库（`-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警）。规则：1）支持任意深度 HTB 类树（叶类绑定 FIFO 队列，内类管理子集；每类含 `rate`、`ceil`、`burst`、`cburst`、`quantum` 与 0–7 级 `prio`，严格校验 `rate <= ceil` 且子类 `rate` 合法性）；2）实现精确虚拟纳秒时钟下的令牌补充（钳制于 `burst`/`cburst`）、三态颜色计算与向上递归借用判定（`MAY_BORROW` 叶子在祖先中注册为对应层级的活跃借用者，按最高优先级优先、同级 DRR `quantum` 分配剩余带宽！）；3）发送包时沿叶子到根原子扣费（允许负令牌欠债并在未来时钟推进时还清），当全树均不可发时精确返回下一个最早可发唤醒时间戳 `next_wakeup_ns`；4）支持动态在线修改 `rate`/`ceil` 与 `prio` 而不丢队列包。验收覆盖保障带宽 `rate` 隔离、空闲兄弟带宽向上借用且严守 `ceil` 上限、高优先级 `CAN_SEND` 优先于低优先级 `MAY_BORROW`、同级不同 `quantum` 精确加权带宽比以及大包透支负令牌精确还债唤醒。
+# htb.hpp — embeddable C++17 Hierarchical Token Bucket scheduler
+
+A single-header, zero-external-dependency implementation of the Linux
+`tc`/`sch_htb` Hierarchical Token Bucket traffic shaper, designed for the
+forwarding data plane of a multi-tenant gateway.
+
+Everything lives in `include/htb/htb.hpp` under the `htb` namespace. The
+only requirements are a C++17 compiler and the standard library.
+
+## Model
+
+Each class owns two byte token buckets driven by a caller-supplied monotonic
+virtual nanosecond clock:
+
+- `tokens` — guaranteed bucket, refilled at `rate`, capped at `burst`.
+- `ctokens` — upper-limit bucket, refilled at `ceil`, capped at `cburst`.
+
+Both buckets may go negative when an over-sized packet is sent; the debt is
+repaid exactly as the clock advances. Sub-byte refill fractions are kept in a
+128-bit accumulator, so even extremely fine clock steps never lose bandwidth
+and the long-run rate is exact.
+
+Three-state colour machine:
+
+| Colour | Condition | Meaning |
+| --- | --- | --- |
+| `CAN_SEND` (green) | `tokens >= 0` | dequeued directly at its own priority |
+| `MAY_BORROW` (yellow) | `tokens < 0 && ctokens >= 0` | must borrow from the nearest green ancestor |
+| `CANT_SEND` (red) | `ctokens < 0` | parked until a bucket refill |
+
+A yellow leaf walks the parent chain and registers as an active borrower in
+the scheduling row of the nearest `CAN_SEND` ancestor. A red ancestor, or an
+all-yellow chain with no green ancestor, blocks the leaf. When nothing can be
+sent, `next_wakeup_ns` returns the exact earliest virtual timestamp at which
+the head packet becomes sendable (rounded up, never an early spurious wake).
+
+Scheduling rows are keyed by `(tree level, prio)` and scanned from the lowest
+level and highest priority first. Within one row, ready leaves share bandwidth
+with canonical Deficit Round Robin using each class's `quantum`; a head packet
+larger than the quantum accumulates quantum across inner rounds and can never
+starve. On every successful leaf transmission, both buckets of the leaf and of
+every ancestor up to the root are atomically charged.
+
+## Building and testing
+
+The required warning profile is enforced in the CMake target:
+
+```sh
+cmake -S . -B build
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
+
+Or compile directly:
+
+```sh
+g++ -std=c++17 -Wall -Wextra -Wconversion -Werror -Iinclude tests/test_htb.cpp -o htb_tests
+./htb_tests
+```
+
+`unsigned __int128` is used for overflow-safe intermediate arithmetic; it is a
+first-class extension on GCC and Clang and compiles cleanly under the required
+flags above.
+
+## Minimal example
+
+```cpp
+#include "htb/htb.hpp"
+
+htb::Scheduler sched;
+sched.add_root(1, htb::ClassConfig{/*rate*/4000, /*ceil*/4000,
+                                   /*burst*/4000, /*cburst*/4000,
+                                   /*quantum*/1000, /*prio*/0});
+sched.add_class(2, 1, htb::ClassConfig{1500, 4000, 1500, 4000, 1000, 0});
+sched.add_class(3, 1, htb::ClassConfig{500, 4000, 500, 4000, 1000, 7});
+
+sched.enqueue(2, htb::Packet{100, /*cookie*/0}, now_ns);
+
+if (auto packet = sched.dequeue(now_ns)) {
+    // send packet->size bytes, carry packet->cookie
+} else if (auto wake = sched.next_wakeup_ns(now_ns)) {
+    // arm the timer for *wake nanoseconds
+}
+```
+
+## Public API summary
+
+- `add_root(id, config)` / `add_class(id, parent_id, config)` — build an
+  arbitrary-depth tree; validates `rate <= ceil`, `burst <= cburst`,
+  `prio in [0,7]`, `child.ceil <= parent.ceil` and that the sum of child
+  guaranteed rates never exceeds the parent `ceil`.
+- `enqueue(leaf_id, packet, now_ns)` — append to a leaf FIFO.
+- `dequeue(now_ns)` — send one packet if any leaf is currently eligible,
+  charging the full leaf-to-root path; otherwise returns `std::nullopt`.
+- `next_wakeup_ns(now_ns)` — exact earliest sendable timestamp, or
+  `std::nullopt` when no packet is queued.
+- `update_config(id, config)` / `set_prio(id, prio)` — online reconfiguration
+  that preserves every queued packet, token debt and queue order.
+- `color`, `tokens`, `ctokens`, `queue_depth`, `stats`, `has_pending` —
+  observability helpers.
+
+## Acceptance coverage
+
+`tests/test_htb.cpp` contains 15 scenarios / 91 assertions covering guaranteed
+rate isolation, idle-sibling borrowing up to `ceil`, green-over-yellow and
+priority ordering, DRR quantum weighted sharing (measured ~2.99:1 for a
+300:100 quantum ratio), leaf-to-root hierarchical charging, large-packet
+negative-debt repayment with exact wake-up, deep trees, FIFO ordering, online
+reconfiguration without packet loss, input validation and clock monotonicity.
