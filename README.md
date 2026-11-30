@@ -1,1 +1,129 @@
-NVMe 2.0 控制器在执行读写 I/O 时，宿主通过 **PRP（Physical Region Page）** 或 **SGL（Scatter Gather List）** 描述主机物理内存缓冲区，原始字节解析中的任何边界疏漏都会造成静默 DMA 越界破坏宿主内核内存：1）**PRP 严格对齐与隐式链式分页**：命令头仅携带 `PRP1` 与 `PRP2` 两个 64 位地址——仅 `PRP1` 允许非页对齐（页内起始偏移 `offset = PRP1 & (MPS - 1)`，首段可用长度为 `min(total_len, MPS - offset)`），从第 2 页起所有数据页地址与 `PRP List` 页地址必须严格页对齐（非 4 字节对齐或非页对齐须直接报 `INVALID_FIELD`！）；当剩余数据超过 1 页时，`PRP2` 不再是数据页而是指向一页 `PRP List`（每项 8 字节），若数据跨越多页 `PRP List`，每页 `PRP List` 的**最后一项**指向下一页 `PRP List` 形成链表！2）**NVMe SGL 16 字节描述符多类型解析**：支持 `DATA_BLOCK`（type 0）、`BIT_BUCKET`（type 1，读操作跳过主机写入、写操作拒绝！）、`SEGMENT`（type 2，指向下一段 SGL 描述符表）与 `LAST_SEGMENT`（type 3，最后一段表，内部绝不可再嵌套 `SEGMENT`/`LAST_SEGMENT`！），同时严格校验所有 `DATA_BLOCK` + `BIT_BUCKET` 字节总和必须精确匹配命令请求的 `NLB * block_size`（不足报 `DATA_SGL_LENGTH_INVALID`，环形 `SEGMENT` 引用超最大链深报 `SGL_DESCRIPTOR_TYPE_INVALID`！）。为 NVMe 控制器模拟器/存储引擎交付可嵌入的零外部依赖 C++17 NVMe 2.0 PRP/SGL 原始地址翻译与区间合并库（`-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警）。规则：1）支持可配置页大小 `MPS`（4KB/16KB/64KB）的完整 PRP 解析：覆盖单页、`PRP1+PRP2` 双页、单层 `PRP List` 与多层链式 `PRP List`，严格校验对齐与 64 位长度无溢出；2）严格按 16 字节小端结构解析 SGL 描述符链（`DATA_BLOCK`/`BIT_BUCKET`/`SEGMENT`/`LAST_SEGMENT`），区分读/写方向对 `BIT_BUCKET` 的合法性限制，检测越界、总长不匹配与超深/环路链；3）将解析出的物理段序列执行相邻物理连续页合并（Coalescing）以生成最小 DMA 传输段列表，并提供端到端抽象主机内存读写往返接口。验收覆盖非对齐 `PRP1` 跨多层 `PRP List` 链式解析、非法非对齐 `PRP2` 拦截、SGL `SEGMENT -> LAST_SEGMENT` 嵌套与非法再嵌套拒绝、`BIT_BUCKET` 读写差异校验及物理连续段自动合并。
+# NVMe 2.0 PRP / SGL 地址翻译库
+
+零外部依赖的 C++17 库，用于 NVMe 控制器模拟器、virtio/NVMe 后端和存储引擎。
+它把命令头中的 PRP/SGL 原始描述符翻译为经过边界检查的物理 DMA 段，并支持
+物理连续段合并与主机内存往返拷贝。
+
+## 构建与测试
+
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+```
+
+库目标为 `nvme::prp_sgl`。项目本身以
+`-std=c++17 -Wall -Wextra -Wconversion -Werror` 编译。
+
+```cmake
+add_subdirectory(path/to/nvme_prp_sgl)
+target_link_libraries(controller PRIVATE nvme::prp_sgl)
+```
+
+安装后也可使用：
+
+```cmake
+find_package(nvme_prp_sgl 1.0 CONFIG REQUIRED)
+target_link_libraries(controller PRIVATE nvme::prp_sgl)
+```
+
+## PRP 翻译
+
+```cpp
+#include "nvme/prp_sgl.hpp"
+
+nvme::HostMemory host_memory(0x10000000ULL, 1U << 20);
+
+auto translation = nvme::translate_prp(
+    host_memory,
+    0x10000080ULL,       // PRP1，仅允许页内偏移
+    0x10002000ULL,       // PRP2：剩余数据不超过一页时为数据页
+    4096ULL - 0x80ULL + 1024ULL,  // 本次传输总字节数
+    nvme::kPageSize4K);
+
+if (!translation.ok()) {
+    // translation.error.status / status_name(...)
+}
+
+for (const nvme::DmaSegment& segment : translation.segments) {
+    // segment.address, segment.length, segment.logical_offset
+}
+```
+
+支持 `4 KiB`、`16 KiB` 和 `64 KiB` MPS。`page_size_from_mps()` 将 NVMe
+CC.MPS 编码 `0/2/4` 映射到上述页大小。
+
+解析规则：
+
+- `PRP1` 必须至少 4 字节对齐，允许页内起始偏移；首段长度取
+  `min(total_length, page_size - (PRP1 & (page_size - 1)))`。
+- 从第二个地址开始，数据页地址和 PRP List 页地址必须严格页对齐，否则返回
+  `INVALID_FIELD`。
+- 剩余数据不超过一页时，`PRP2` 是直接数据页；超过一页时 `PRP2` 指向
+  PRP List。
+- 多层 PRP List 的每一页可容纳 `page_size / 8` 个 8 字节小端条目。当前页
+  不足以容纳全部剩余数据页时，前 `n - 1` 项为数据页，最后一项指向下一页
+  PRP List。
+- 所有物理地址 `address + length` 均做 64 位溢出检查；PRP List 环和超深链
+  会返回 `PRP_LIST_CYCLE` / `PRP_LIST_TOO_DEEP`。
+
+## SGL 翻译
+
+SGL 表按 16 字节小端描述符解析：
+
+| Type | 名称 | 解析行为 |
+| ---: | --- | --- |
+| 0 | `DATA_BLOCK` | 产生物理段，计入传输长度 |
+| 1 | `BIT_BUCKET` | 读命令仅消耗逻辑长度；写命令返回 `BIT_BUCKET_NOT_ALLOWED` |
+| 2 | `SEGMENT` | 指向后续描述符表，表中可继续出现 `SEGMENT`/`LAST_SEGMENT` |
+| 3 | `LAST_SEGMENT` | 指向最后一张描述符表，该表内禁止再次出现 type 2/3 |
+
+`SEGMENT` 和 `LAST_SEGMENT` 必须位于所属表的最后一项，其 Length 必须是非零
+的 16 字节倍数并同时表示目标表的字节数。根表由调用方直接提供：
+
+```cpp
+std::vector<std::uint8_t> root_descriptors = /* 16-byte descriptors */;
+auto translation = nvme::translate_sgl(
+    host_memory, root_descriptors, transfer_bytes, nvme::Direction::Read);
+```
+
+所有 `DATA_BLOCK.length + BIT_BUCKET.length` 必须精确等于
+`transfer_bytes`，否则返回 `DATA_SGL_LENGTH_INVALID`。未知 type、非法
+`LAST_SEGMENT` 内嵌套、链环或超过 `SglOptions::max_chain_depth` 均返回
+`SGL_DESCRIPTOR_TYPE_INVALID`。引用表越界或指向未映射内存返回
+`MEMORY_ACCESS_ERROR`。链深另受 4096 层的硬上限保护，避免恶意输入耗尽调用栈。
+
+## 段合并与数据拷贝
+
+翻译结果默认自动合并同时满足以下条件的相邻段：
+
+```text
+previous.address + previous.length == next.address
+previous.logical_offset + previous.length == next.logical_offset
+```
+
+第二个条件使 `BIT_BUCKET` 造成的逻辑空洞不会被错误合并。需要保留原始页粒度
+时，将 `PrpOptions::coalesce` 或 `SglOptions::coalesce` 设为 `false`。
+
+`copy_to_host()` 将控制器侧连续数据写入翻译后的物理段；
+`copy_from_host()` 从物理段收集数据。两者都要求缓冲区至少覆盖
+`translation.logical_length`。`copy_from_host()` 会把 `BIT_BUCKET` 对应的
+逻辑空洞清零，便于可重复的往返测试。
+
+```cpp
+std::vector<std::uint8_t> device_payload(transfer_bytes);
+auto to_host = nvme::copy_to_host(translation, device_payload, host_memory);
+
+std::vector<std::uint8_t> roundtrip;
+auto from_host = nvme::copy_from_host(translation, host_memory, roundtrip);
+```
+
+`MemoryAccess` 是可替换的主机内存后端。内置 `HostMemory` 支持一个或多个互不
+重叠的物理区间，并可跨相邻区间读写；测试代码在 `tests/test_prp_sgl.cpp`。
+
+## 错误码
+
+`Status::INVALID_FIELD`、`Status::DATA_SGL_LENGTH_INVALID` 和
+`Status::SGL_DESCRIPTOR_TYPE_INVALID` 对应 NVMe 语义中的字段/长度/描述符类型
+错误。`Translation::error` 同时携带失败地址与已消费的逻辑偏移，便于控制器
+返回合适的状态字段。

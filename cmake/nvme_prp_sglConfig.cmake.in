@@ -1,0 +1,4 @@
+@PACKAGE_INIT@
+
+include("${CMAKE_CURRENT_LIST_DIR}/nvme_prp_sgl_targets.cmake")
+check_required_components(nvme_prp_sgl)
