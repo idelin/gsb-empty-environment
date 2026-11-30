@@ -2,6 +2,15 @@
   "name": "w27-768da13930",
   "private": true,
   "type": "module",
+  "main": "./index.ts",
+  "types": "./index.ts",
+  "engines": {
+    "node": ">=23"
+  },
+  "exports": {
+    ".": "./index.ts",
+    "./src/*": "./src/*"
+  },
   "scripts": {
     "test": "node --experimental-strip-types --test"
   }
