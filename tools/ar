@@ -1,0 +1,30 @@
+#!/bin/sh
+# Thin wrapper around the real cctools archiver.
+#
+# On minimal CI images the /usr/bin/ar entry point is an xcrun shim that
+# fails when no active developer directory is registered. The underlying
+# cctools binary is fully usable on its own, so invoke it directly when the
+# shim cannot run. CMake feeds this script the usual "rcs archive objects..."
+# argument vector unchanged.
+
+set -e
+
+CCTOOLS_AR="/Library/Developer/CommandLineTools/usr/bin/ar"
+
+# Probe whether the PATH-resolved ar actually works. xcrun shims exit
+# non-zero (or print an error) on images without an active developer dir.
+probe_dir="$(mktemp -d 2>/dev/null || echo "${TMPDIR:-/tmp}/arprobe.$$")"
+mkdir -p "${probe_dir}"
+if (cd "${probe_dir}" && echo 'int probe;' > probe.c && \
+    c++ -c probe.c -o probe.o >/dev/null 2>&1 && \
+    ar rcs probe.a probe.o >/dev/null 2>&1); then
+  rm -rf "${probe_dir}"
+  exec ar "$@"
+elif [ -x "${CCTOOLS_AR}" ]; then
+  rm -rf "${probe_dir}"
+  exec "${CCTOOLS_AR}" "$@"
+else
+  rm -rf "${probe_dir}"
+  echo "no working ar implementation found" >&2
+  exit 1
+fi

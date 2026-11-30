@@ -1,0 +1,24 @@
+#!/bin/sh
+# Companion to tools/ar: invoke the cctools ranlib directly when the
+# /usr/bin xcrun shim is unusable on a minimal image.
+
+set -e
+
+CCTOOLS_RANLIB="/Library/Developer/CommandLineTools/usr/bin/ranlib"
+
+probe_dir="$(mktemp -d 2>/dev/null || echo "${TMPDIR:-/tmp}/ranlibprobe.$$")"
+mkdir -p "${probe_dir}"
+if (cd "${probe_dir}" && echo 'int probe;' > probe.c && \
+    c++ -c probe.c -o probe.o >/dev/null 2>&1 && \
+    ar rcs probe.a probe.o >/dev/null 2>&1 && \
+    ranlib probe.a >/dev/null 2>&1); then
+  rm -rf "${probe_dir}"
+  exec ranlib "$@"
+elif [ -x "${CCTOOLS_RANLIB}" ]; then
+  rm -rf "${probe_dir}"
+  exec "${CCTOOLS_RANLIB}" "$@"
+else
+  rm -rf "${probe_dir}"
+  echo "no working ranlib implementation found" >&2
+  exit 1
+fi
