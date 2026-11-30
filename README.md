@@ -1,1 +1,61 @@
-现代 RDMA 网卡驱动与用户态仿真框架在支持 ODP（On-Demand Paging）按需注册内存区与共享接收队列（SRQ）时，允许应用程序无需预先把全部虚拟内存钉死在物理页上，而是在网卡执行 Scatter-Gather DMA 访存遇到未驻留页时触发缺页中断拉入物理映射；但与此同时，宿主机操作系统随时可能通过 `mmu_notifier` 发起区间失效（例如页面换出或 `munmap`），驱动必须借助区间序列锁（Interval Tree + `invalidate_seq`）确保在失效进行期间绝不向网卡写入陈旧物理地址，并在 SRQ 剩余 WQE 跌破 `srq_limit` 时一次性触发低水位异步事件。为 RDMA 设备驱动与仿真层交付可嵌入的零外部依赖 C++17 头文件与库接口（须以 `-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警编译）。要求：1）实现支持 ODP 与传统 Pinned 双模式的内存区域（MR）注册表（含 `LKey`/`RKey`、访问权限 `LOCAL_WRITE`/`REMOTE_READ`/`REMOTE_WRITE` 与虚实页映射表），支持跨多页 Scatter-Gather List（SGL）地址翻译与权限越界校验；2）实现 ODP 缺页按需填充与 `mmu_notifier` 并发失效栅栏：维护每个失效区间上的活跃失效计数与单调递增 `notifier_seq`；当 ODP DMA 缺页器读取页表准备填充 NIC 映射前须先采样 `notifier_seq`，若在填充提交前该区间发生 `invalidate_range_start`/`end` 导致 `notifier_seq` 变化，必须丢弃本次陈旧物理页地址并重试，绝不将已换出页写入 NIC 翻译表；支持 `advise_mr(PREFETCH)` 异步预热与权限校验；3）实现多 QP 共享的 SRQ（Shared Receive Queue）WQE 池与一次性低水位事件（`IBV_EVENT_SRQ_LIMIT_REACHED`）：每当消费 WQE 后剩余可用数从 `>= srq_limit` 跌破 `< srq_limit`（且 `srq_limit > 0`）时，精确发射一次低水位事件并自动将 `srq_limit` 清零（须显式重新 `modify_srq` 设定新阈值后才再次触发）；4）提供虚拟内存换出/迁移并发压力审计，验证所有成功完成的 DMA 读写均命中当前最新有效物理页，零陈旧页踩踏。单元测试须覆盖 ODP 缺页重试避让 `mmu_notifier` 失效、跨页 SGL 权限拦截、隐式/显式 `advise_mr` 预热及 SRQ 一次性低水位触发语义。
+# rdma_sim — ODP / mmu_notifier / SRQ 嵌入式仿真库
+
+零外部依赖的 C++17 头文件库，仿真支持 On-Demand Paging（ODP）的 RDMA 设备：
+双模式内存区域（MR）注册、Scatter-Gather DMA 翻译与权限校验、缺页按需填充、
+`mmu_notifier` 区间失效序列栅栏，以及多 QP 共享接收队列（SRQ）的一次性
+低水位事件。
+
+## 构建
+
+```sh
+cmake -S . -B build
+cmake --build build -j
+ctest --test-dir build --output-on-failure
+```
+
+所有目标均以
+`-std=c++17 -Wall -Wextra -Wconversion -Wsign-conversion -Werror`
+编译，库本身是 `INTERFACE` 目标 `rdma_sim::rdma_sim`，仅依赖 pthread。
+
+## 模块
+
+- `include/rdma_sim/types.hpp`：状态码、SGE、MR 描述、WQE、事件、统计。
+- `include/rdma_sim/interval_tree.hpp`：treap 区间树，子树 `max_end` 裁剪，
+  每个区间带嵌套失效引用计数（活跃失效计数）。
+- `include/rdma_sim/notifier.hpp`：`mmu_notifier` 模型，维护单调递增
+  `notifier_seq`、活跃区间树、`invalidate_range_start/end` 与提交栅栏
+  `commit_fence`。
+- `include/rdma_sim/address_space.hpp`：虚拟地址空间、PTE、页帧代际号、
+  换出/换入/迁移/`munmap`、CPU 访问。
+- `include/rdma_sim/device.hpp`：MR 注册表（LKey/RKey、权限、NIC 翻译表）、
+  ODP 缺页器、SGL DMA、`advise_mr(PREFETCH)` 异步工作线程、OS 失效入口。
+- `include/rdma_sim/srq.hpp`：SRQ WQE 池、`srq_limit` 一次性低水位事件、
+  多 QP 共享。
+
+## ODP 失效栅栏协议
+
+1. 缺页器先检查目标页是否落在活跃失效区间，若是则等待 `wait_idle` 后重试。
+2. 采样 `notifier_seq`，随后读取页表并在缺页时拉入物理页。
+3. 提交 NIC 翻译前调用 `commit_fence`：若区间仍有活跃失效，或序列号已变化，
+   丢弃本次物理地址并重试，绝不把陈旧/已换出页写入 NIC 翻译表。
+4. 页帧带 `generation + alive`：迁移/换出退役旧帧，新帧获得新代际号；
+   任何陈旧翻译在 DMA 取帧时被审计并计入 `stale_stomps`。
+
+锁层级固定为 `Device 递归互斥 -> MmuNotifier 共享互斥 -> AddressSpace 互斥`，
+失效与缺页提交均在该顺序内完成，避免锁序反转。
+
+## SRQ 语义
+
+消费 WQE 后，剩余可用数从 `>= srq_limit` 跌破 `< srq_limit`（且
+`srq_limit > 0`）时，精确发射一次 `IBV_EVENT_SRQ_LIMIT_REACHED` 等价事件，
+并自动把 `srq_limit` 清零；必须重新 `modify_srq` 才能再次武装。若重新武装时
+当前可用数已低于新阈值，则立即发射一次事件。
+
+## 审计与测试
+
+- 27 个单元测试覆盖：treap 区间树随机对照、双模式 MR、LKey/RKey 与远程权限、跨页 SGL 越界拦截、
+  ODP 缺页重试避让失效、活跃失效等待、换出/迁移代际号、隐式/显式
+  `advise_mr(PREFETCH)`、SRQ 一次性低水位与多 QP 共享。
+- `rdma_sim_audit` 并发压力审计：4 个 DMA 线程 + 2 个换出/迁移线程，
+  并在缺页填充窗口内注入确定性迁移；断言 `stale_stomps == 0`、
+  至少发生一次栅栏重试、所有完成的 DMA 命中最新有效物理页。
