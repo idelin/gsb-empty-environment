@@ -1,0 +1,14 @@
+# Build artifacts
+build/
+build_make/
+cmake-build/
+cmake-verify/
+*.o
+*.a
+*.obj
+*.lib
+
+# Editor / OS noise
+.DS_Store
+*.swp
+compile_commands.json
