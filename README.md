@@ -1,1 +1,96 @@
-列式分析引擎在跨进程与网络节点之间以零依赖方式交换 Apache Arrow IPC 流式数据时，必须直接读写符合 Arrow IPC 规范的二进制消息帧（`0xFFFFFFFF` 续传标记 + 4 字节元长 + 原始 FlatBuffers vtable/table 结构 + 8/64 字节对齐缓冲体），并正确处理字典编码列的全量替换（`isDelta=false`）与增量追加（`isDelta=true`），以及对带非零位偏移的嵌套 `List`/`Struct` 有效性位图（Validity Bitmap）进行精确切片序列化。为列式数据交换层交付零外部依赖 Go 可导入包。要求：1）无需第三方 FlatBuffers 库，直接实现 Arrow IPC 所需的 FlatBuffers 小端二进制编解码器（支持 vtable 偏移、向量、字符串与枚举字段校验及严格越界防护），完整支持 `Schema`、`DictionaryBatch` 与 `RecordBatch` 三类消息帧及 `0xFFFFFFFF 0x00000000` 流结束符（EOS）；2）实现核心物理数据类型（`Int32`/`Int64`/`Float64`/`Utf8`/`Binary`）及嵌套类型（`List`、`Struct`）和 `DictionaryEncoded` 列的缓冲布局序列化与反序列化，严格按 Arrow 规范对所有数据缓冲执行 64 字节对齐填充并在 `Buffer` 元数据中记录精确偏移与长度；3）完整实现字典生命周期管理：同 `dictId` 收到 `isDelta=false` 时原子替换字典表，收到 `isDelta=true` 时在现有字典末尾追加新条目并保持旧索引有效，解码 `RecordBatch` 时校验全部字典索引不越界并支持按需物化还原；4）实现任意 `[offset, offset+length)` 切片后的 `RecordBatch` 编码：当父列或嵌套子列存在非 8 的倍数位偏移时，重新打包对齐后的 Validity Bitmap、重基（Rebase）`Utf8`/`List` 的 32 位偏移数组（扣除首元素基址偏移）并保持 `null_count` 精确一致。单元测试须覆盖原生 FlatBuffers 帧结构校验、非 8 位对齐嵌套 `List<Struct>` 切片往返、`isDelta` 字典增量与替换切换及截断/越界帧拦截。
+# arrowipc
+
+`arrowipc` 是一个零外部依赖的 Go 包，直接读写 Apache Arrow IPC Stream：
+
+- 原生实现 Arrow 所需的 FlatBuffers 小端编解码，不依赖 `flatbuffers` 包。
+- 支持 `Schema`、`DictionaryBatch`、`RecordBatch` 消息帧及 `0xFFFFFFFF 0x00000000` EOS。
+- 支持 `Int32`、`Int64`、`Float64`、`Utf8`、`Binary`、`List`、`Struct` 和字典编码列。
+- 每个数据缓冲的起始偏移按 64 字节对齐，`Buffer` 元数据记录未填充的精确长度。
+- 任意 `[offset, offset+length)` 切片可重新编码：Validity Bitmap 按位重打包，`Utf8`/`List` 的 32 位偏移数组扣除首元素基址。
+- 字典全量替换使用原子指针切换；增量批次复制旧表并追加，旧索引持续有效。
+- 解码时校验所有字典索引；物化按需执行，并与索引校验使用同一不可变字典快照。
+
+导入路径为模块根包：
+
+```go
+import "prescreen.local/ps-0ab934896e"
+```
+
+## 快速使用
+
+```go
+schema := arrowipc.Schema{Fields: []arrowipc.Field{
+    {
+        Name:       "color",
+        Nullable:   true,
+        Type:       arrowipc.TypeUtf8,
+        Dictionary: &arrowipc.DictionaryEncoding{ID: 1, IndexType: arrowipc.TypeInt32},
+    },
+    {Name: "count", Type: arrowipc.TypeInt64},
+}}
+
+var stream bytes.Buffer
+writer, err := arrowipc.NewStreamWriter(&stream, schema) // 同时写入 Schema
+if err != nil {
+    panic(err)
+}
+
+// 字典值使用普通 Utf8 数组，不是索引数组。
+err = writer.WriteDictionary(1, false, arrowipc.NewUtf8Strings(
+    []string{"red", "blue"}, nil, 0,
+))
+if err != nil {
+    panic(err)
+}
+
+batch := arrowipc.RecordBatch{
+    Length: 3,
+    Columns: []*arrowipc.Array{
+        arrowipc.NewDictionaryArray(1, arrowipc.TypeUtf8, arrowipc.TypeInt32,
+            []int32{0, 1, 0}, nil, 0),
+        arrowipc.NewInt64Array([]int64{10, 20, 30}, nil, 0),
+    },
+}
+if err := writer.WriteBatch(batch); err != nil {
+    panic(err)
+}
+if err := writer.Close(); err != nil { // 写入 EOS
+    panic(err)
+}
+
+reader := arrowipc.NewStreamReader(&stream)
+decoded, err := reader.Next() // 自动消费并应用字典批次
+if err != nil {
+    panic(err)
+}
+
+// 默认保留字典索引；按需物化。
+materialized, err := decoded.Materialize(reader.Dictionaries())
+```
+
+## 切片与重编码
+
+`RecordBatch.Slice` 和 `Array.Slice` 返回共享底层缓冲的零拷贝视图。对切片后的 batch 调用
+`MarshalRecordBatch` 时，编码器会：
+
+1. 从 `ValidityOffset` 指定的位位置重新打包 Validity Bitmap，并重新计算 `null_count`；
+2. 对 `Utf8`/`Binary` 扣除非零首偏移；
+3. 对 `List` 扣除非零首偏移，并只序列化所引用的子列区间；
+4. 对 `Struct` 将相同行区间递归应用到每个子列。
+
+因此切片起点不要求是 8 的倍数，嵌套 `List<Struct<...>>` 中的子列位偏移也会被精确保留。
+
+## 帧与错误处理
+
+- `ReadFrame` 返回 `ErrEndOfStream` 表示读到 EOS；流在 EOS 前干净结束则返回 `io.EOF`。
+- 截断消息返回 `ErrTruncated`；非法 FlatBuffers、枚举、vtable、缓冲边界返回 `ErrInvalidFrame`。
+- 字典缺失、类型不一致、`isDelta=true` 但基线不存在，或索引越界返回 `ErrDictionary`。
+- 当前实现仅接受 little-endian schema，不支持压缩 body 或 variadic buffer。
+
+## 验证
+
+```sh
+go test ./...
+go test -race ./...
+go vet ./...
+```
