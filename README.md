@@ -1,7 +1,103 @@
-云存储虚拟磁盘安全准入网关与 Linux ext4 镜像取证审核模块在挂载不可信租户或共享块设备的 ext4 文件系统镜像前，需要对其超级块（`ext4_super_block`）、Castagnoli CRC32C 元数据校验和、多挂载保护块（MMP，`ext4_mmp_struct`）以及 64 位块组描述符表（`ext4_group_desc`）和块位图一致性执行静态安全审计，阻断攻击者通过篡改 `s_mmp_block` 指向元数据区或伪造 `mmp_seq` 绕过多挂载并发保护、通过重叠不同块组的位图或 Inode 表物理区间引发跨组覆写与提权，或通过篡改块位图与空闲块计数诱发内核 ext4 块分配器越界崩溃。请在当前仓库中实现一个可嵌入的 C++17 静态库（仅提供头文件与库接口，零第三方依赖，自行实现 Castagnoli CRC32C，`-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警编译）：
+# ext4 Safety Audit
 
-1. **ext4 超级块 64 位几何参数与 Castagnoli CRC32C (`METADATA_CSUM`) 完整性核验**：定位偏移 `1024` 处的 1024 字节小端 `ext4_super_block`，校验魔数 `s_magic == 0xEF53`、`s_log_block_size <= 6`（块大小 `1024 << s_log_block_size`）、`s_blocks_per_group > 0` 且不大于 `block_size * 8`、`s_inodes_per_group > 0`；支持 64 位特性（`EXT4_FEATURE_INCOMPAT_64BIT = 0x0080`）：组合 64 位总块数 `blocks_count = s_blocks_count_lo | (uint64_t(s_blocks_count_hi) << 32)`、总空闲块数 `free_blocks_total`，并强制 64 位模式下 `s_desc_size == 64`（非 64 位模式下为 `32`）；自行实现 Castagnoli CRC32C（反射多项式 `0x82F63B78`），当 `s_feature_ro_compat` 置位 `EXT4_FEATURE_RO_COMPAT_METADATA_CSUM (0x0400)` 时强制 `s_checksum_type == 1`，以 `~0U` 为初值对超级块前 `1020` 字节计算 CRC32C 并与 `s_checksum` 精确比对（拦截 `SUPERBLOCK_CSUM_MISMATCH`），同时计算 `csum_seed = crc32c(~0U, s_uuid, 16)` 供后续元数据校验复用。
-2. **MMP（Multi-Mount Protection）块物理围栏、序列号状态与 CRC32C 审计**：当 `s_feature_incompat` 置位 `EXT4_FEATURE_INCOMPAT_MMP (0x0100)` 时，校验 `s_mmp_block` 严格落于 `[s_first_data_block + 1, blocks_count)` 且不与任何块组的超级块、GDT、块位图、Inode 位图或 Inode 表物理区间重叠（拦截 `MMP_BLOCK_OVERLAP`）；读取 `s_mmp_block` 处的 1024 字节小端 `ext4_mmp_struct`，校验 `mmp_magic == 0x004D4D50`、精确区分合法序列号状态（`EXT4_MMP_SEQ_CLEAN = 0xFF4D4D50`、`EXT4_MMP_SEQ_FSCK = 0xE24D4D50` 与活跃范围 `1..0xE24D4D4F`），在冷镜像安全准入策略下拦截非 `CLEAN` 的活跃/脏挂载状态（`MMP_ACTIVE_OR_DIRTY_MOUNT`）以及 `0` 或大于 `0xFF4D4D50` 的畸形 `mmp_seq`；校验 `mmp_check_interval` 合法且节点/设备名无越界或控制字符注入；启用 `METADATA_CSUM` 时基于 `csum_seed` 对 `ext4_mmp_struct` 前 `1020` 字节计算 CRC32C 并与 `mmp_checksum` 精确比对（拦截 `MMP_CSUM_MISMATCH`）。
-3. **64 位块组描述符表（GDT）CRC32C、跨组物理防重叠与块位图计数守恒审计**：计算块组总数 `num_groups = ceil((blocks_count - s_first_data_block) / s_blocks_per_group)`，逐组解码 `ext4_group_desc`（组合 64 位 `bg_block_bitmap`、`bg_inode_bitmap`、`bg_inode_table` 及 32 位 `bg_free_blocks_count`）；启用 `METADATA_CSUM` 时按 Linux 内核 `ext4_group_desc_csum` 规范，以 `csum_seed` 为初值依次喂入小端 `uint32_t(group_idx)` 及描述符字节（偏移 `0x1E..0x1F` 的 `bg_checksum` 视为两字节零），取低 16 位与 `bg_checksum` 精确比对（拦截 `GDT_CSUM_MISMATCH`）；核验全部块组的位图块与 Inode 表区间完整落于 `[0, blocks_count)` 且全镜像各块组元数据区间两两严格互不重叠（阻断 `GROUP_METADATA_OVERLAP`）；对每组读取其 `bg_block_bitmap` 对应物理块，校验块位图自身 CRC32C（以 `csum_seed` 对 `s_blocks_per_group / 8` 字节计算，32 位模式下取低 16 位与 `bg_block_bitmap_csum_lo` 比对，64 位模式下组合 `lo | (hi << 16)` 完整 32 位比对），统计该组有效位中为 `0` 的空闲块数并与 `bg_free_blocks_count` 比对，同时校验全部块组空闲块数之和精确等于超级块 `free_blocks_total`，阻断位图篡改（`BITMAP_CSUM_MISMATCH`）与分配器计数失配（`FREE_BLOCK_COUNT_INCONSISTENT`）。
+可嵌入的 C++17 静态库，用于在挂载不可信 ext4 镜像前执行只读安全准入审计。
+实现不依赖任何第三方库，CRC32C 为内置 Castagnoli 反射实现。
 
-交付头文件、源码、构建配置与单元测试，覆盖合法 64 位 ext4 镜像（含有效 `METADATA_CSUM`、洁净 `MMP` 块、多块组 GDT 与精确位图校验和及空闲计数）全量通过、超级块或 MMP 块单字节篡改触发 CRC32C 失配、MMP 块与块组位图重叠或 `mmp_seq` 处于非法/活跃冲突态、两个块组共享重叠 `inode_table` 或 `block_bitmap` 块、块位图篡改导致校验和失配，以及块位图实测空闲块数与 GDT/超级块声明不一致等攻防场景。
+## 能力
+
+- 解析偏移 `1024` 处的 1024 字节小端 `ext4_super_block`，核验魔数、块大小、
+  每组块数/Inode 数、64 位块计数和组描述符大小。
+- 在 `METADATA_CSUM` 模式下核验超级块 CRC32C，并以
+  `crc32c(~0U, s_uuid, 16)` 生成后续元数据校验种子。
+- 审计 64 位 `ext4_group_desc`、字段高位组合、Linux 内核规范的组描述符
+  CRC32C（`bg_checksum` 字段按零参与计算）及块位图 CRC32C。
+- 将每个块组的超级块、GDT、块位图、Inode 位图和 Inode 表视为物理区间，
+  检测越界和跨组/组内重叠。
+- 审计 MMP 块物理位置、魔术、序列号状态、检查间隔、节点/设备名及 CRC32C。
+  冷镜像策略下只接受 `EXT4_MMP_SEQ_CLEAN`。
+- 对每个块位图统计有效位中的零位数量，分别与 `bg_free_blocks_count` 和
+  超级块 `free_blocks_total` 对账。
+
+所有发现项都通过 `AuditReport::findings` 返回；`safe_to_mount()` 仅在没有任何
+发现项时返回 `true`。
+
+## 构建与测试
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+```
+
+库与测试均使用 `-std=c++17 -Wall -Wextra -Wconversion -Werror` 构建。
+
+## 接口
+
+```cpp
+#include "ext4_audit.hpp"
+
+#include <cstdint>
+#include <vector>
+
+std::vector<std::uint8_t> image;
+// Load the raw image bytes into image.
+const ext4_audit::AuditReport report =
+    ext4_audit::audit_ext4_image(image);
+
+if (!report.safe_to_mount()) {
+  for (const ext4_audit::AuditFinding& finding : report.findings) {
+    // finding.code, finding.group_index, finding.block, finding.detail
+  }
+}
+```
+
+也可以直接传入 `data + size`：
+
+```cpp
+ext4_audit::AuditReport report =
+    ext4_audit::audit_ext4_image(bytes.data(), bytes.size());
+```
+
+`crc32c()` 暴露 ext4 风格的无最终异或 CRC32C 状态计算，可直接用于独立复核：
+
+```cpp
+const std::uint32_t checksum =
+    ext4_audit::crc32c(0xFFFFFFFFU, data, length);
+```
+
+## 错误码
+
+主要拦截码包括：
+
+- `SUPERBLOCK_CSUM_MISMATCH`
+- `GDT_CSUM_MISMATCH`
+- `GROUP_METADATA_OVERLAP`
+- `GROUP_METADATA_OUT_OF_RANGE`
+- `UNSUPPORTED_LAYOUT`
+- `MMP_BLOCK_OUT_OF_RANGE`
+- `MMP_BLOCK_OVERLAP`
+- `MMP_SEQ_INVALID`
+- `MMP_ACTIVE_OR_DIRTY_MOUNT`
+- `MMP_CSUM_MISMATCH`
+- `BITMAP_CSUM_MISMATCH`
+- `FREE_BLOCK_COUNT_INCONSISTENT`
+
+`error_code_name()` 返回稳定的诊断名称。审计器会继续收集发现项，而不是仅返回
+第一个错误；只有无法安全继续解析的结构性错误才提前结束。
+
+## 测试覆盖
+
+`tests/ext4_audit_tests.cpp` 内含自包含的合成 ext4 镜像生成器，覆盖：
+
+- 合法 64 位 `METADATA_CSUM` + 洁净 MMP + 多块组镜像；
+- 合法 32 位描述符/低 16 位位图校验和镜像；
+- 超级块、GDT、MMP 和块位图单字节篡改；
+- MMP 指向块组块位图、活跃/fsck/非法序列号、控制字符名称；
+- 两个块组共享 Inode 表或块位图；
+- 块位图实测空闲数与 GDT/超级块声明不一致。
+
+## 适用范围
+
+审计对象为内存中的完整原始镜像。当前实现针对经典线性 GDT 布局；`meta_bg`
+分布式组描述符表和 bigalloc 集群语义不在本库的审计范围内。MMP 检查间隔采用
+内核安全范围 `[3, 300]` 秒。
