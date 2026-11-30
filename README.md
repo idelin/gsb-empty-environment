@@ -1,1 +1,137 @@
-块存储 SAN 服务端（iSCSI Target）在实现 `RFC 7143` 传输协议时，必须解析 48 字节大端 BHS（Basic Header Segment）与 4 字节对齐的数据段、校验可选的 Header/Data CRC32C Digest，并用 `RFC 1982` 32 位模运算同时管理连接级 `StatSN` 与会话级 `CmdSN`/`ExpCmdSN`/`MaxCmdSN` 窗口及大块写操作的 `ImmediateData`/`FirstBurstLength`/`R2T`（Ready to Transfer）分段流控。为 SAN 存储服务端交付可嵌入的零外部依赖 C++17 头文件与库接口（须以 `-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警编译）。要求：1）实现 iSCSI BHS 原始大端字节流编解码，支持 `SCSI Command`、`SCSI Response`、`SCSI Data-Out`、`SCSI Data-In`、`R2T`、`NOP-Out`/`NOP-In` 与 `Reject` PDU，精确处理 24 位 `DataSegmentLength`、4 字节尾部补零填充及可选 Castagnoli CRC32C 头部/数据摘要校验（摘要错误时生成对应原因码的 `Reject` PDU 且不推进命令序号）；2）实现会话级 `CmdSN` 窗口重排器（遵循 RFC 1982 32 位有符号差值比较）：乱序到达但落在 `[ExpCmdSN, MaxCmdSN]` 内的非即时命令须缓存等待缺失 `CmdSN` 到齐后按序交付给 SCSI 层；带 `I`（Immediate）标志的命令绕过排队直接交付且不推进 `ExpCmdSN`；超出窗口上限或小于 `ExpCmdSN` 的重复非即时命令予以丢弃/拒绝；3）实现大块写（`Write`）的 `ImmediateData` + 非请求 `Data-Out`（受 `InitialR2T` 与 `FirstBurstLength` 限制）+ 多轮 `R2T`（受 `MaxOutstandingR2T`、`MaxBurstLength` 与 `MaxRecvDataSegmentLength` 限制）状态机，校验每个 `Data-Out` 的 `TargetTransferTag`、`BufferOffset` 与 `DataSN` 连续性，并在乱序偏移或超长写入时返回协议错误；4）支持读操作（`Read`）按 `MaxRecvDataSegmentLength` 切分多条 `Data-In` PDU（递增 `DataSN`，末包可选合并 `S` 状态位免发独立 `SCSI Response`）。单元测试须覆盖 32 位 `CmdSN` 跨 `0xFFFFFFFF` 回绕乱序重组、Digest 错误拦截、多轮并发 R2T 写流控及 Data-In 合并状态位。
+# iSCSI Target Transport Core (C++17)
+
+Zero-dependency iSCSI target-side transport primitives for `RFC 7143`.
+The library covers wire framing, digest validation, command ordering, and
+write/read data-flow control. It deliberately stops at the SCSI layer boundary:
+CDB execution and storage backends are supplied by the embedding target.
+
+## Layout
+
+```text
+include/iscsi/
+  byte_order.hpp       big-endian primitives
+  crc32c.hpp           Castagnoli CRC32C
+  pdu.hpp              BHS model and all supported PDU factories
+  codec.hpp            framed encode/decode with optional digests
+  cmd_sn_window.hpp    RFC 1982 CmdSN reorder window
+  write_flow.hpp       ImmediateData / unsolicited / multi-R2T write FSM
+  read_flow.hpp        Data-In segmentation and optional merged status
+  target_session.hpp   digest-reject, CmdSN, StatSN and write integration
+src/                   linked static-library implementation
+tests/                 dependency-free C++ test executable
+```
+
+Supported PDUs: SCSI Command, SCSI Response, SCSI Data-Out, SCSI Data-In, R2T,
+NOP-Out, NOP-In, and Reject.
+
+## Build And Test
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+```
+
+Every library and test translation unit is compiled with:
+
+```text
+-std=c++17 -Wall -Wextra -Wconversion -Werror
+```
+
+## Wire Codec
+
+`encode_pdu()` writes a 48-byte big-endian BHS, optional AHS, optional header
+digest, the exact 24-bit `DataSegmentLength`, zero padding to a four-byte
+boundary, and optional data digest. The header digest covers BHS plus AHS. The
+data digest covers the data segment plus its zero padding, as required for iSCSI.
+
+`PduParser` is incremental. It returns `NeedMore` until a complete frame is
+buffered and reports `DigestError` with `DigestError::Header` or
+`DigestError::Data` on mismatch.
+
+```cpp
+#include "iscsi/codec.hpp"
+
+std::array<std::uint8_t, 16> cdb{};
+cdb[0] = 0x2a; // WRITE(10)
+
+iscsi::Pdu command = iscsi::Pdu::scsi_command(
+    0x11223344, 17, 1, 32768, cdb, 0, false, true);
+
+iscsi::DigestConfig digests{true, true};
+std::vector<std::uint8_t> wire = iscsi::encode_pdu(command, digests);
+
+iscsi::PduParser parser(digests);
+parser.append(wire);
+iscsi::ParseResult result = parser.next();
+```
+
+## Digests And Reject
+
+`TargetSession` turns a digest failure into a Reject PDU with:
+
+- `0x02` Header Digest Error
+- `0x03` Data (payload) Digest Error
+
+The offending PDU is discarded and the CmdSN window is not touched, so
+`ExpCmdSN` does not advance. A retransmission of the same non-immediate CmdSN
+can fill the gap and be delivered normally.
+
+## Command Ordering
+
+`CmdSnWindow` uses RFC 1982 serial-number comparison, including wrap from
+`0xffffffff` to `0`. Non-immediate commands inside
+`[ExpCmdSN, MaxCmdSN]` are buffered until all preceding CmdSNs arrive, then
+delivered in order. Immediate commands bypass the queue and do not advance
+`ExpCmdSN`. Duplicate/stale commands and commands above `MaxCmdSN` are reported
+as `Duplicate` or `OutOfWindow`.
+
+```cpp
+iscsi::CmdSnWindow window(0xfffffffeu, 4u);
+iscsi::CmdSnResult admitted = window.receive(command);
+```
+
+For a sliding window, pass the third constructor argument (for example `64`);
+`MaxCmdSN` then follows `ExpCmdSN + 64 - 1` modulo 2^32.
+
+## Write Flow
+
+`WriteFlow` models one write command:
+
+- `ImmediateData` is limited by `MaxRecvDataSegmentLength` and, when
+  `InitialR2T=No`, by `FirstBurstLength`.
+- With `InitialR2T=No`, unsolicited Data-Out PDUs use TTT `0xffffffff`; their
+  total, including immediate data, cannot exceed `FirstBurstLength`.
+- With `InitialR2T=Yes`, unsolicited Data-Out is rejected.
+- R2T requests are capped by `MaxBurstLength`, and the number in flight by
+  `MaxOutstandingR2T`.
+- Every Data-Out is checked for TTT, exact next `BufferOffset`, per-R2T
+  `DataSN`, `MaxRecvDataSegmentLength`, and overrun.
+
+Output direction DataSN is scoped to the unsolicited sequence or to one R2T
+sequence. Each such sequence starts at zero, so concurrent R2Ts may each have
+DataSN `0, 1, 2, ...`.
+
+`TargetSession` automatically starts a `WriteFlow` for commands with the W bit,
+emits R2T PDUs with connection StatSNs, assembles the payload, and emits the
+final SCSI Response. R2T carries the current StatSN but does not advance it;
+Data-In, SCSI Response, Reject, and answered NOP-In PDUs do advance the
+connection counter.
+
+## Read Flow
+
+`ReadFlow::build()` splits a read payload into Data-In PDUs at
+`MaxRecvDataSegmentLength`, increments DataSN for each PDU, and sets F only on
+the last PDU. With `merge_status=true`, the last Data-In also sets S and carries
+the SCSI status, so no separate SCSI Response is emitted. With
+`merge_status=false`, a SCSI Response follows the Data-In sequence.
+
+## Integration Notes
+
+- `TargetSession` does not execute CDBs or perform login/CHAP negotiation.
+- Delivered commands are exposed in `TargetResult::delivered_commands` for the
+  embedding SCSI layer.
+- Read payload generation is intentionally external; use `ReadFlow` once the
+  backend has produced the data.
+- Reserved BHS bytes are retained on decode/re-encode to avoid corrupting
+  optional or future fields.
