@@ -1,0 +1,5 @@
+/build/
+/cmake-out/
+/cmake-build/
+*.o
+*.a
