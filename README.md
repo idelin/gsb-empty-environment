@@ -1,1 +1,136 @@
-高性能 RPC 框架（如 gRPC）在单条 HTTP/2 连接上复用成百上千条并发流时，既要严格执行 `RFC 9113` §6.9 的连接级与流级双层发送/接收流控窗口（包含 `SETTINGS_INITIAL_WINDOW_SIZE` 变更导致在途流窗口变为负值的合法场景，以及窗口超过 `2^31-1` 触发 `FLOW_CONTROL_ERROR`），又要结合 BDP（Bandwidth-Delay Product）在线估算动态调整接收窗口并保证多流公平调度防队头饥饿。为 RPC 传输层交付零外部依赖 Go 可导入包。要求：1）实现发送端与接收端双级流控状态机：发送 `DATA` 帧受 `min(connSendWindow, streamSendWindow, maxFrameSize)` 约束，支持 `SETTINGS_INITIAL_WINDOW_SIZE` 动态变更时按差值 `delta = newInit - oldInit` 追溯更新全部打开/半闭流的发送窗口（允许窗口变为负数直至对端 `WINDOW_UPDATE` 补正，仅当超过 `2^31-1` 时上报流/连接级 `FLOW_CONTROL_ERROR`）；2）实现接收端应用消费与延迟批量 `WINDOW_UPDATE` 策略：区分已到达未消费字节（`unconsumed`）与已消费待归还配额（`pendingUpdate`），仅当累计可归还量达到当前窗口阈值（如 1/4）才发出 `WINDOW_UPDATE`，且对超额接收的 `DATA` 立即判定流控违规；3）实现基于 `PING`/`PING ACK` 往返采样的 BDP（带宽×RTT）估算器：仅在连接处于持续数据发送/接收窗口受限期采样吞吐与 RTT，平滑计算目标接收窗口并单调扩张至 `[64KiB, maxWindow]`，同步生成 `SETTINGS` 与 `WINDOW_UPDATE` 调整帧；4）实现带 `MAX_CONCURRENT_STREAMS` 准入控制与加权轮询（WRR）的帧调度器：阻塞在流窗口 `<= 0` 的流自动挂起不占用调度轮次，一旦收到对应 `WINDOW_UPDATE` 或 `SETTINGS` 使窗口转正即重新入队，保证控制帧（`PING`/`SETTINGS`/`RST_STREAM`/`WINDOW_UPDATE`）优先于 `DATA` 帧发送。单元测试须覆盖负窗口转正恢复、`2^31-1` 溢出拦截、BDP 高带宽高延迟窗口自增长及多流配额公平调度。
+# h2flow
+
+Zero-dependency, importable Go primitives for HTTP/2 transport flow control,
+BDP receive-window autotuning, and fair multi-stream scheduling.
+
+```go
+import h2flow "prescreen.local/ps-39f880829e"
+```
+
+The package is transport-neutral: it models DATA, SETTINGS, PING,
+WINDOW_UPDATE, and RST_STREAM frames and leaves HPACK/HTTP semantics to the
+calling RPC stack.
+
+## Send flow control
+
+`SendFlowController` maintains independent connection and stream send windows.
+
+- `Grant` returns and atomically debits
+  `min(connectionWindow, streamWindow, maxFrameSize)`.
+- `SendData` enforces an exact frame size and rejects oversized frames.
+- `UpdateInitialWindowSize` applies `delta = new - old` to every registered
+  open or half-closed stream. A resulting negative stream window is legal;
+  DATA stays blocked until `WINDOW_UPDATE` restores positive credit.
+- Zero increments produce `PROTOCOL_ERROR`.
+- An increment or SETTINGS change that would raise a window above `2^31-1`
+  produces a stream- or connection-level `FLOW_CONTROL_ERROR`. SETTINGS
+  overflow is connection-level per RFC 9113 Section 6.9.2.
+
+```go
+flow := h2flow.NewSendFlowController(65535, 16384)
+_ = flow.OpenStream(1)
+
+n, err := flow.Grant(1, 32<<10) // n <= 16384 and both windows
+if n > 0 {
+    // send one DATA frame containing n bytes
+}
+_ = err
+```
+
+## Receive flow control
+
+`ReceiveFlowController` keeps two quantities per stream and for the connection:
+
+- `unconsumed`: bytes that arrived but have not been consumed by the
+  application.
+- `pendingUpdate`: consumed bytes whose quota has not yet been returned to the
+  peer.
+
+`Consume` emits a WINDOW_UPDATE only when pending quota reaches one quarter of
+the current target window by default. `ReceiveData` checks both windows before
+mutating state and immediately returns a `FlowControlError` on overrun.
+
+```go
+rx, _ := h2flow.NewReceiveFlowControllerWithConfig(h2flow.ReceiveConfig{
+    InitialWindowSize:      256 << 10,
+    ConnectionWindow:       1 << 20,
+    MaxStreamWindow:        16 << 20,
+    MaxConnectionWindow:    16 << 20,
+    UpdateThresholdDivisor: 4,
+})
+_ = rx.OpenStream(1)
+_ = rx.ReceiveData(1, 8<<10)
+frames, _ := rx.Consume(1, 8<<10) // no update until 1/4 target is consumed
+```
+
+`FlushStream`, `FlushConnection`, and `FlushAll` expose explicit batching
+flushes. `GrowStreamWindow` and `GrowConnectionWindow` implement dynamic
+receive-window expansion for existing streams.
+
+## BDP autotuning
+
+`BDPEstimator` accepts PING samples only while the connection has been
+continuously marked window-limited. It accumulates DATA throughput during the
+round trip, smooths bandwidth and RTT with an EWMA, and computes:
+
+```text
+target = clamp(gain * smoothedBandwidth * smoothedRTT, minWindow, maxWindow)
+```
+
+The target is monotonic: it expands toward `maxWindow` and never shrinks.
+`AdjustReceiveWindows` synchronizes a receiver and returns, in priority order:
+
+1. `SETTINGS_INITIAL_WINDOW_SIZE` for future streams.
+2. A connection-level `WINDOW_UPDATE`.
+3. Per-stream `WINDOW_UPDATE` frames for existing streams.
+
+```go
+est := h2flow.NewBDPEstimator(h2flow.BDPConfig{
+    MinWindow: 64 << 10,
+    MaxWindow: 16 << 20,
+    Gain:      2,
+    Smoothing: 0.25,
+})
+est.SetWindowLimited(true, now)
+est.PingSent(pingID, now)
+est.ObserveData(h2flow.DirectionReceive, bytes, now.Add(rtt/2), true)
+update, ok := est.PingAck(pingID, now.Add(rtt))
+_ = update
+_ = ok
+frames, _ := est.AdjustReceiveWindows(rx)
+```
+
+## Scheduler
+
+`Scheduler` combines flow-control-aware DATA emission with admission control
+and smooth weighted round robin.
+
+- At most `MAX_CONCURRENT_STREAMS` admitted streams.
+- PING, SETTINGS, RST_STREAM, and WINDOW_UPDATE always precede DATA.
+- A stream with a non-positive send window is suspended and excluded from the
+  WRR total, so it cannot consume a scheduling turn.
+- `OnWindowUpdate` and `OnInitialWindowSize` wake streams whose windows become
+  positive.
+- Large payloads are sliced using the live flow-control limits.
+
+```go
+flow := h2flow.NewSendFlowController(65535, 16384)
+s := h2flow.NewScheduler(1000, flow)
+_ = s.Admit(1, 3) // WRR weight 3
+_ = s.Admit(3, 1)
+_ = s.EnqueueData(1, payload)
+_ = s.EnqueueControl(h2flow.PingFrame(1, false))
+frame, _ := s.Next(ctx)
+```
+
+## Validation
+
+```sh
+go test ./...
+go test -race ./...
+go vet ./...
+```
+
+The unit suite covers negative-window recovery, `2^31-1` overflow rejection,
+delayed receive updates, BDP growth under high bandwidth/high RTT, control
+priority, blocked-stream suspension, admission limits, and weighted fairness.
