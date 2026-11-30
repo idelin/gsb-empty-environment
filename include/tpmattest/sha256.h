@@ -1,0 +1,41 @@
+#ifndef TPMATTEST_SHA256_H
+#define TPMATTEST_SHA256_H
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+namespace tpmattest {
+
+// Pure C++17 FIPS 180-4 SHA-256 implementation. No external dependencies.
+class Sha256 {
+public:
+    static constexpr std::size_t kDigestSize = 32;
+    static constexpr std::size_t kBlockSize = 64;
+
+    using Digest = std::array<std::uint8_t, kDigestSize>;
+
+    Sha256() noexcept;
+
+    void reset() noexcept;
+    void update(const std::uint8_t* data, std::size_t length) noexcept;
+    Digest finish() noexcept;
+
+    static Digest hash(const std::uint8_t* data, std::size_t length) noexcept;
+    static Digest hash(const std::vector<std::uint8_t>& data) noexcept;
+
+private:
+    void compress(const std::uint8_t* block) noexcept;
+
+    std::array<std::uint32_t, 8> state_{};
+    std::array<std::uint8_t, kBlockSize> buffer_{};
+    std::size_t buffer_len_ = 0;
+    std::uint64_t total_bytes_ = 0;
+    bool overflow_ = false;
+    bool finished_ = false;
+};
+
+}  // namespace tpmattest
+
+#endif  // TPMATTEST_SHA256_H
