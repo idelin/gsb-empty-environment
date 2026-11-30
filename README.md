@@ -1,1 +1,87 @@
-云原生自动弹性伸缩控制器（如 Kubernetes HPA v2 `autoscaling/v2`）在每次调谐周期内需要同时聚合多类指标（Resource/Pods/Object/External）、排除处于启动保护期（`cpuInitializationPeriod`）与未就绪（Unready）或缺失指标的 Pod、应用 `tolerance` 死区抑制抖动、再结合独立配置的扩容与缩容稳定窗口（`stabilizationWindowSeconds`）以及多条叠加的 `Pods`/`Percent` 速率上限策略（`SelectPolicy=Max/Min/Disabled`）算出最终目标副本数；任何一处忽略缺失指标保守回退规则或误算时间窗口内过去已变更副本数，都会造成线上雪崩式误缩容或扩容失控。为云原生弹性控制器交付零外部依赖 Go 可导入包。要求：1）实现严格遵循 Kubernetes HPA v2 语义的 Pod 指标过滤与比率计算器：区分 Ready / Unready / Missing / Ignored（处于启动宽限期且未就绪或仅用于扩容保守计算）四类 Pod——扩容时对 Missing Pod 按 0% 消费计入、缩容时按 100% 消费计入（防止缺失指标误触发缩容），且当 `|ratio - 1.0| <= tolerance`（默认 `0.1`）时维持当前副本数不变；多指标并行计算后取最大期望副本数；2）实现双方向稳定窗口（`scaleUp.stabilizationWindowSeconds` 默认 0s，`scaleDown.stabilizationWindowSeconds` 默认 300s）：维护带时间戳的历史原始推荐记录列表，缩容时取过去缩容稳定窗口内的最大推荐值、扩容时取过去扩容稳定窗口内的最小推荐值，并自动裁剪过期记录；3）实现多策略叠加限速引擎（`ScaleUp` / `ScaleDown` 各自支持任意条 `Pods(value, periodSeconds)` 与 `Percent(value, periodSeconds)` 策略及 `SelectPolicy`：`Max`/`Min`/`Disabled`）：维护精确的历史扩缩事件时间线，对每条策略计算过去 `periodSeconds` 内已发生的净变更量与剩余可用额度（`Percent` 按窗口起始时刻基准副本数向上取整），按 `SelectPolicy` 汇总最终允许边界；4）严格裁剪至 `[minReplicas, maxReplicas]`（支持 `minReplicas == 0` 缩零与从 0 唤醒至 1 的特例）。单元测试须覆盖 Missing/Unready Pod 扩缩容不对称保守规则、`tolerance` 死区、300s 缩容稳定窗口防抖及多条 `Pods`+`Percent` 叠加限速边界。
+零外部依赖的 Go 包，实现 Kubernetes HPA `autoscaling/v2` 的核心调谐语义：Pod 指标分类与保守回退、`tolerance` 死区、双向稳定窗口、多策略叠加限速，以及 `[minReplicas, maxReplicas]` 严格裁剪。
+
+模块路径：`prescreen.local/ps-6fb6454ed8`，导入包名：`hpa`。
+
+## 快速使用
+
+```go
+import (
+    "time"
+
+    hpa "prescreen.local/ps-6fb6454ed8"
+)
+
+autoscaler, err := hpa.NewAutoscaler(hpa.AutoscalerConfig{
+    MinReplicas: 1,
+    MaxReplicas: 20,
+    Tolerance:   0.1,
+    CPUInitializationPeriod: 5 * time.Minute,
+    ScaleUpStabilizationWindow:   0,
+    ScaleDownStabilizationWindow: 300 * time.Second,
+    ScaleUpRules: hpa.ScalingRules{
+        Policies: []hpa.ScalingPolicy{
+            {Type: hpa.PodsPolicy, Value: 4, PeriodSeconds: 60},
+            {Type: hpa.PercentPolicy, Value: 100, PeriodSeconds: 60},
+        },
+        SelectPolicy: hpa.MaxPolicy,
+    },
+    ScaleDownRules: hpa.ScalingRules{
+        Policies: []hpa.ScalingPolicy{
+            {Type: hpa.PercentPolicy, Value: 20, PeriodSeconds: 60},
+            {Type: hpa.PodsPolicy, Value: 2, PeriodSeconds: 60},
+        },
+        SelectPolicy: hpa.MaxPolicy,
+    },
+})
+
+decision, err := autoscaler.Reconcile(now, currentReplicas, []hpa.MetricObservation{
+    {
+        Name: "cpu", Type: hpa.ResourceMetric, TargetValue: 100,
+        Pods: []hpa.PodMetric{
+            {Name: "a", Ready: true, HasMetric: true, Usage: 80},
+            {Name: "b", Ready: true, HasMetric: false},
+        },
+    },
+    {
+        Name: "queue", Type: hpa.ExternalMetric,
+        CurrentValue: 250, TargetValue: 100,
+    },
+})
+
+if decision.FinalReplicas != currentReplicas {
+    // Apply the scale first, then record the exact event for future rate
+    // calculations. ReconcileAndRecord is available for simulations.
+    autoscaler.RecordScale(now, currentReplicas, decision.FinalReplicas)
+}
+```
+
+## 语义与顺序
+
+每个调谐周期按以下顺序执行：
+
+1. 对每个指标独立计算建议副本数；任意指标无可用数据时，该指标形成保守的当前副本数下限。多指标最后取最大值。
+2. 将原始建议写入稳定窗口历史，按方向应用稳定窗口。
+3. 对稳定后的目标应用对应方向的速率策略。
+4. 严格裁剪到 `[minReplicas, maxReplicas]`。`minReplicas == 0` 支持缩零；目标为 0 且指标显示正向需求时，安全唤醒到 1。
+
+Pod 分类：
+
+- `Ready`：就绪且有指标。
+- `Unready`：未就绪但有指标，仅可进入扩容保守路径。
+- `Missing`：没有指标。扩容时按 0% 消费计入；缩容时按 100% 目标消费计入。
+- `Ignored`：显式忽略，或处于 `cpuInitializationPeriod` 内的未就绪 Pod。
+
+缺失指标按初始比率判断扩缩方向，随后注入保守值并重算；若注入导致扩缩方向翻转，保持当前副本数。`Missing` 全部无数据时不做缩容。容差使用闭区间 `|ratio - 1| <= tolerance`。
+
+稳定窗口记录的是裁剪前的原始推荐值。缩容取窗口内最大推荐值，扩容取窗口内最小推荐值；结果不会反向跨越当前副本数。默认扩容窗口 0s、缩容窗口 300s；`DisableScaleDownStabilization` 可显式关闭缩容窗口。
+
+速率策略的时间线由精确的 `from -> to` 变更事件组成。`Percent` 以窗口起始时刻的副本数为基准向上取整，窗口内已经发生的同方向变更会先扣除。`Max` 选择允许变化最大的策略，`Min` 选择最小的策略，`Disabled` 关闭该方向。
+
+## 测试
+
+```sh
+go test ./...
+go test -race ./...
+```
+
+测试覆盖 Missing/Unready 的不对称规则、容差边界、双向稳定窗口、300s 缩容防抖、`Pods` + `Percent` 叠加、SelectPolicy、窗口起始基准、过期事件、零副本与 min/max 裁剪。
