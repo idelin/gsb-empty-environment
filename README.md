@@ -1,1 +1,123 @@
-企业私有 PKI 与跨组织联邦 TLS 网关在验证由受限中间 CA（Subordinate CA）签发的终端证书链时，需要一套可嵌入 C++17 证书路径验证引擎的 Name Constraints（RFC 5280 第 4.2.1.10 节与第 6.1 节）核验库（零外部依赖，仅提供头文件与库接口，按 `-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警编译），直接解析原始 DER 编码的 `NameConstraints` 与 `SubjectAltName`（SAN）扩展字节流，精确执行多级 CA 证书链的 `permittedSubtrees`（交集收敛）与 `excludedSubtrees`（并集累积）校验，阻断受限 CA 越权签发外部域名或内网 IP 证书。库须实现：1）严格 DER 解码 `NameConstraints`（校验 `minimum` 必须缺省或为 0、`maximum` 必须缺省，拒绝非零 `minimum`/非空 `maximum` 及 BER 不定长编码）与 `SubjectAltName`（支持 `dNSName`、`iPAddress` 4/16 字节、`rfc822Name`、`uniformResourceIdentifier`、`directoryName`），以及在 `NameConstraints` 中出现不支持的 GeneralName 类型时按 RFC 5280 安全失败（fail-closed）；2）精确实现各名称类型的子树匹配与防绕过规则：`dNSName` 区分前导点（`.example.com` 仅匹配子域不匹配裸域，`example.com` 匹配自身及子域，大小写不敏感，拒绝含 NUL 字节、空标签或非法通配符如 `*.com` / `a*b.example.com` 绕过）；`iPAddress` 解析 8 字节 IPv4+掩码与 32 字节 IPv6+掩码（拦截非连续子网掩码，如 `255.0.255.0`，以及 IPv4-mapped IPv6 `::ffff:0:0/96` 绕过 IPv4 排除规则）；`rfc822Name` 区分完整邮箱、主机域与 `.domain` 子域；`URI` 严格提取 host 权威部分（拦截 `user@evil.com`、端口后缀与 IPv6 字面量混淆）；3）完整执行多级 CA 路径算法：自顶向下合并各级 CA 的许可与排除集合（排除优先于许可）、校验当存在 `dNSName` 约束且叶证书缺少 SAN 但 Subject CN 为类域名时必须同时受 `dNSName` 约束、并阻断通配符 SAN（如 `*.corp.example.com`）与排除子树（如 `admin.corp.example.com`）存在交集时的部分越权签发；4）提供完整单元测试覆盖多级受限 CA 交集/并集、前导点语义、非连续 IP 掩码、IPv4-mapped IPv6 绕过、URI `userinfo@` 混淆及通配符与排除子树相交拦截。
+# nc — RFC 5280 Name Constraints Verification Library
+
+A zero-dependency C++17 library that verifies the Name Constraints extension
+(RFC 5280 §4.2.1.10) against the names carried in a leaf certificate while
+walking a multi-level CA path (RFC 5280 §6.1). It parses raw DER directly —
+no OpenSSL, BoringSSL or any other external library is required.
+
+## Features
+
+- **Strict DER decoding.** Rejects BER indefinite-length encodings,
+  non-minimal length/integer encodings, trailing bytes and unexpected tags.
+  In a `GeneralSubtree`, `minimumBaseDistance` must be absent or zero and
+  `maximumBaseDistance` must be absent; any other value fails the parse.
+- **Fail-closed GeneralName handling.** An unsupported GeneralName type inside
+  Name Constraints rejects the whole extension/path. Unsupported types inside
+  the Subject Alternative Name are skipped per RFC 5280 §4.2.1.6.
+- **Supported name forms.** `dNSName` [2], `iPAddress` [7], `rfc822Name` [1],
+  `uniformResourceIdentifier` [6] and `directoryName` [4].
+- **Path-wide accumulation.** Excluded subtrees accumulate as a union;
+  permitted subtrees converge as an intersection evaluated independently per
+  CA level, and exclusions always take priority.
+
+## Matching semantics
+
+### dNSName
+
+- `example.com` matches the bare host and every sub-domain; `.example.com`
+  matches proper sub-domains only. Comparison is ASCII case-insensitive.
+- Names containing NUL bytes, empty labels, a trailing root dot, illegal
+  characters or partial/misplaced wildcards (`*.com`, `a*b.example.com`) are
+  rejected at parse time. A SAN wildcard is valid only as the complete
+  leftmost label with at least two labels remaining.
+- A wildcard SAN (`*.corp.example.com`) is rejected when it intersects an
+  excluded subtree that some concrete issued name could fall into, blocking
+  partial overreach.
+
+### iPAddress
+
+- Constraints decode 8-byte (IPv4 address+mask) and 32-byte (IPv6) bodies.
+  Subnet masks must be contiguous; e.g. `255.0.255.0` is rejected.
+- IPv4-mapped IPv6 addresses (`::ffff:a.b.c.d`) are evaluated in both
+  families, so a mapped SAN cannot bypass an IPv4 exclusion and vice versa.
+
+### rfc822Name
+
+- Full-mailbox constraints match exactly; bare domain constraints match the
+  host and its sub-domains; a leading dot restricts the constraint to
+  sub-domains of that host.
+
+### uniformResourceIdentifier
+
+- Only the host authority is extracted. Any userinfo (`user@host`), port
+  suffix or IP literal is rejected, eliminating authority-confusion bypasses.
+
+### directoryName
+
+- Distinguished names are compared as RDN sequences: the constraint matches
+  when the leaf DN begins with every constrained RDN (outermost first), using
+  case-insensitive, whitespace-normalized comparison for DirectoryString
+  attributes and exact byte comparison otherwise.
+
+### Subject CN fallback
+
+When the leaf has no DNS SAN entry and any DNS constraint exists on the path,
+a domain-like subject commonName is validated against the DNS permitted and
+excluded subtrees. Once a DNS SAN is present, the CN is not consulted.
+
+## Layout
+
+- `include/nc/name_constraints.hpp` — public, header-only interface.
+- `src/der.hpp`, `src/der.cpp` — strict DER cursor and primitives.
+- `src/core.cpp` — name validation, GeneralName decoding and the path engine.
+- `tests/test_name_constraints.cpp` — self-contained unit tests with a local
+  DER encoder (no test framework dependency).
+
+## Building
+
+```sh
+cmake -S . -B build
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
+
+The library and tests compile cleanly under:
+
+```
+clang++ -std=c++17 -Wall -Wextra -Wconversion -Werror
+```
+
+On macOS the build automatically selects the Command Line Tools `ar`/`ranlib`
+when the default `/usr/bin/ar` is an unavailable xcode-select stub.
+
+## Usage sketch
+
+```cpp
+#include "nc/name_constraints.hpp"
+
+nc::ConstraintState state;
+for (const auto& ca : path_from_anchor_to_leaf_parent) {
+    nc::NameConstraints nc;
+    if (auto e = nc::DecodeNameConstraints(ext.data(), ext.size(), nc)) {
+        return e;  // malformed/unsupported constraints => reject path
+    }
+    if (auto e = state.Add(nc)) {
+        return e;
+    }
+}
+
+std::vector<nc::GeneralName> san;
+if (auto e = nc::DecodeSubjectAltName(san_der.data(), san_der.size(), san)) {
+    return e;
+}
+std::string cn;
+if (auto e = nc::ExtractCommonName(subject_der, subject_len, cn)) {
+    return e;
+}
+return state.VerifyLeaf(san, subject_der, subject_len, cn);
+```
+
+The DER pointers passed to the decoder point at the extension value *after*
+the outer OCTET STRING wrapper, i.e. the `NameConstraints` /
+`SubjectAltName` SEQUENCE body. A returned `Error` with a non-zero `code`
+always means validation must fail closed.
