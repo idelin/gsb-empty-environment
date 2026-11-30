@@ -1,1 +1,218 @@
-云原生编排与 CI/CD 工作流控制器（如 Argo Workflows 架构）在调度复杂有向无环图（DAG）任务时，同时支持条件表达式跳支（`when`）、失败继续策略（`continueOn`）、运行时基于上游输出 JSON 数组动态展开子任务（`withParam` Fan-Out + Fan-In 汇聚）、`failFast` 快速中止与从任意持久化检查点幂等恢复；一旦在「节点因 `when` 跳过（`Skipped`）与因前驱失败跳过（`Omitted`）对下游扇入汇合点（`A.Succeeded || B.Skipped`）的不同传播语义」或动态扇出空列表处理上出错，就会导致工作流永久挂起或误判成功。为工作流编排控制面交付零外部依赖 Go 可导入包。要求：1）实现静态 DAG 校验器（环路检测、悬空依赖检测、模板参数引用检查）与确定性拓扑执行状态机，区分节点 6 态：`Pending`、`Running`、`Succeeded`、`Failed`、`Skipped`（`when` 求值为假）与 `Omitted`（因前驱失败或 `failFast` 中止而未运行）；2）实现精确前驱依赖与条件表达式求值引擎：支持每个节点声明显式依赖表达式（如 `A.Succeeded && (B.Succeeded || B.Skipped)`，未声明时默认全部直接依赖须为 `Succeeded` 或 `Skipped` 才就绪，若任一直接依赖为 `Failed`/`Omitted` 且未在依赖表达式中显式容忍则将本节点置为 `Omitted` 并向下传播）；3）实现动态扇出（`withParam`）与扇入汇聚：当上游任务完成并产出动态元素列表时，运行时原子展开为 `N` 个子任务实例并受 `parallelism` 并发度上限约束，若产出空列表则将整个扇出组置为 `Skipped` 且平滑解锁下游扇入节点而不死锁；支持节点级重试退避策略与 `continueOn.failed` 容错；4）实现 `failFast` 中止控制与可序列化检查点断点续跑（`Snapshot()` / `Resume(snapshot)`）：发生不可容忍失败且 `failFast=true` 时不再派发新任务并向在途任务发出取消信号，从任意中间态检查点恢复后不重复执行已 `Succeeded`/`Skipped` 节点且最终 DAG 终态与连续运行完全一致。单元测试须覆盖菱形图 `Skipped` vs `Omitted` 精确传播、空列表 `withParam` 不挂起、`failFast` 取消与多轮中断恢复幂等性。
+# DAG Workflow Engine
+
+Zero-external-dependency Go package for deterministic DAG workflow control
+planes. It implements the scheduling semantics used by systems such as Argo
+Workflows:
+
+- static DAG validation (cycles, dangling dependencies, expression references,
+  template parameters);
+- six node states with precise `Skipped` versus `Omitted` propagation;
+- explicit predecessor expressions and `when` conditions;
+- runtime `withParam` fan-out and fan-in, including empty-list handling;
+- global `parallelism`, node retries with exponential backoff, and
+  `continueOn.failed`;
+- `failFast` cancellation with no further dispatch;
+- JSON `Snapshot` / `Resume` checkpoints that do not re-run terminal nodes.
+
+The module has no non-standard-library dependencies.
+
+## Quick start
+
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+
+	workflow "prescreen.local/ps-2d02c46368"
+)
+
+func main() {
+	spec := &workflow.Workflow{
+		Name:        "pipeline",
+		Parallelism: 4,
+		Nodes: []workflow.Node{
+			{Name: "build"},
+			{
+				Name:         "test",
+				Dependencies: []string{"build"},
+				When:         "build.outputs.result == ok",
+			},
+			{
+				Name:                 "deploy",
+				Dependencies:         []string{"build", "test"},
+				DependencyExpression: "build.Succeeded && (test.Succeeded || test.Skipped)",
+			},
+		},
+	}
+
+	executor := workflow.ExecutorFunc(func(ctx context.Context, task workflow.Task) (interface{}, error) {
+		switch task.NodeName {
+		case "build":
+			return "ok", nil
+		default:
+			return task.NodeName + " complete", nil
+		}
+	})
+
+	engine, err := workflow.New(spec, executor)
+	if err != nil {
+		panic(err)
+	}
+	if err := engine.Run(context.Background()); err != nil {
+		panic(err)
+	}
+	fmt.Printf("deploy: %s\n", engine.State("deploy"))
+}
+```
+
+`NodeName`, `InstanceName`, `Item`, `ItemIndex`, `ItemCount`, `Attempt`,
+`DependencyOutputs`, `Outputs`, and `Parameters` are available to executors.
+The executor can be a `workflow.Executor`, a `workflow.ExecutorFunc`, or a
+`func(context.Context, workflow.Task) (interface{}, error)`.
+
+## Node states
+
+`NodeState` has exactly the six externally visible states:
+
+| State | Meaning |
+| --- | --- |
+| `Pending` | Not dispatched yet. |
+| `Running` | Running, including a fan-out group with active children. |
+| `Succeeded` | Finished successfully, or a tolerated failure under `continueOn.failed`. |
+| `Failed` | All retries were exhausted and the failure was not tolerated. |
+| `Skipped` | `when` evaluated false, or an empty `withParam` group. |
+| `Omitted` | Never ran because a predecessor failed/was omitted, or `failFast` stopped the DAG. |
+
+`Skipped` is a valid normal outcome and satisfies default downstream
+dependencies. `Omitted` is a failure-propagation state and does not silently
+become success.
+
+## Dependency and condition expressions
+
+Without `DependencyExpression`, a node becomes ready only when every direct
+dependency is `Succeeded` or `Skipped`. A `Failed` or `Omitted` dependency
+omits the node, and omission propagates through ordinary dependencies.
+If `Dependencies` is omitted, direct node references in the gate, `when`, or
+`withParam` expression are inferred before validation.
+
+An explicit expression is evaluated after all direct dependencies become
+terminal:
+
+```go
+workflow.Node{
+	Name:                 "join",
+	Dependencies:         []string{"A", "B"},
+	DependencyExpression: "A.Succeeded && (B.Succeeded || B.Skipped)",
+}
+```
+
+Supported syntax includes `A.Succeeded`, `tasks.A.Succeeded`, `&&`, `||`, `!`,
+parentheses, equality/comparison operators, quoted strings, numbers, booleans,
+and dotted output/parameter paths. `when` uses the same evaluator.
+
+For a `Failed` or `Omitted` direct dependency, the expression must accept that
+exact state explicitly. For example, `A.Succeeded || B.Skipped` runs when `A`
+succeeds and `B` is skipped; it does not turn a `B.Omitted` into a skipped
+branch unless the expression accepts `B.Omitted` (or negates `B.Succeeded`).
+This prevents an OR from hiding an upstream omission as a false success.
+
+## Fan-out and fan-in
+
+`WithParam` is evaluated after predecessors complete. It must produce a JSON
+array. Values may come from output paths, JSON array strings, or a literal JSON
+array:
+
+```go
+workflow.Node{
+	Name:         "process",
+	Dependencies: []string{"discover"},
+	WithParam:    "discover.outputs.items", // e.g. []interface{}{"a", "b", "c"}
+}
+```
+
+The group is expanded atomically into child instances. The global
+`parallelism` limit applies to all running task instances. An empty array (or
+nil) sets the whole group to `Skipped`; downstream fan-in nodes are unlocked
+immediately and do not wait forever. Each child is retried independently and
+the group output is the list of child outputs. Node results expose per-child
+states through `NodeResult.FanOut`.
+
+Typical fan-in:
+
+```go
+DependencyExpression: "process.Succeeded || process.Skipped"
+```
+
+## Retries and tolerated failures
+
+```go
+Retry: &workflow.RetryPolicy{
+	MaxAttempts: 4,
+	Backoff:     100 * time.Millisecond,
+	Factor:      2,
+	MaxBackoff:  2 * time.Second,
+},
+ContinueOn: &workflow.ContinueOn{Failed: true},
+```
+
+`MaxAttempts` includes the initial attempt. `Retries` is an alternative field
+meaning retries after the initial attempt. `continueOn.failed` leaves the node
+in `Succeeded` state for scheduling purposes while retaining the failure in
+`NodeResult.Error` and `NodeResult.ToleratedFailure`.
+
+## failFast
+
+When an untolerated failure occurs and `FailFast` is true, the engine:
+
+1. stops dispatching pending nodes;
+2. cancels contexts of in-flight tasks;
+3. marks nonterminal nodes `Omitted`;
+4. returns an `*workflow.ExecutionError` with `Aborted: true`.
+
+An executor should honor context cancellation. `Run` returns promptly after
+delivering cancellation signals.
+
+## Checkpoints
+
+```go
+snapshot := engine.Snapshot()
+data, err := json.Marshal(snapshot)
+
+restored, err := workflow.ResumeBytes(spec, executor, data)
+err = restored.Run(context.Background())
+```
+
+`Snapshot` is safe to call while `Run` is active and copies all node, fan-out,
+attempt, output, and tolerated-failure state. `Resume` (or `Engine.Resume`)
+normalizes `Running` tasks to retryable `Pending` state while preserving
+`Succeeded`, `Skipped`, `Failed`, and `Omitted` nodes. Partially completed
+fan-out groups resume only their unfinished children. Terminal checkpoints
+(including fail-fast abort checkpoints) restore to the same terminal result
+without dispatching work.
+
+## Validation
+
+```go
+if err := workflow.Validate(spec); err != nil {
+	// err is *workflow.ValidationError with field-level issues
+}
+```
+
+Validation rejects duplicate or empty node names, dangling or duplicate
+dependencies, cycles, malformed expressions, references to unknown nodes,
+references outside a node's ancestor set, undeclared `params.*` /
+`workflow.parameters.*` placeholders, unknown templates, and template argument
+names not declared by the referenced template. `TopologicalOrder` returns the
+same deterministic order used by dispatch.
+
+## Tests
+
+```sh
+go test -race ./...
+```
+
+The suite covers diamond `Skipped` versus `Omitted` propagation, empty
+`withParam`, retries, `continueOn.failed`, fail-fast cancellation, terminal
+checkpoint restore, and multi-round interrupted checkpoint resume idempotence.
