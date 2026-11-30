@@ -1,1 +1,44 @@
-边界路由器守护进程在与新旧对等体互通 BGP-4 时，同时面临 `RFC 6793`（4 字节 AS 号与仅支持 2 字节 AS 的旧邻居间的 `AS_PATH`/`AS4_PATH` 合并）和 `RFC 7911`（`ADD-PATH` 同前缀多路径 4 字节 Path Identifier 编解码），一旦合并规则或最佳路径 MED 比较处理有误，就会导致路由环路或次优震荡。为路由引擎交付零外部依赖 Go 可导入包。要求：1）实现 BGP-4 `UPDATE` 报文原始字节流编解码，支持 `Withdrawn Routes`、`Path Attributes`（含 `Optional`/`Transitive`/`Partial`/`Extended Length` 标志位）与 `NLRI`，并根据会话协商的 `ADD-PATH` 能力开关在每条前缀前精确编解码 4 字节 `PathID`；2）严格按 `RFC 6793` §4.2.3 实现 2 字节 `AS_PATH` 与可选过渡属性 `AS4_PATH` 的合并（当 `AS_PATH` 跳数少于 `AS4_PATH` 跳数时忽略 `AS4_PATH`；否则保留 `AS_PATH` 前缀跳并替换尾部对应跳为 `AS4_PATH`，正确处理 `AS_SEQUENCE` 与 `AS_SET` 计数），以及 `AGGREGATOR` 与 `AS4_AGGREGATOR` 在非 `AS_TRANS`（23456）时的丢弃规则与环路检测（本端 ASN 出现在合并后路径即丢弃）；3）实现确定性 BGP Best-Path 决策引擎（支持 `AlwaysCompareMED=false` 时按相邻首跳 AS 分组比较 MED，避免依赖输入顺序产生非传递性环路，随后依次比较 `LOCAL_PREF`、合并后 `AS_PATH` 长度（`AS_SET` 计 1 跳、`AS_CONFED_*` 计 0 跳）、`ORIGIN`、eBGP 优于 iBGP、IGP 度量、`CLUSTER_LIST` 长度、Originator/RouterID 与对等体 IP）；4）按 `(Prefix, PathID)` 独立维护 Adj-RIB-In 撤销与替换语义，不得因收到同一前缀的新 `PathID` 而误撤其他 `PathID`。单元测试须覆盖 4 字节 AS 跨旧路由器合并、MED 非传递性顺序无关性、`ADD-PATH` 同前缀多路径增删与畸形属性长度拒绝。
+# BGP-4 / ADD-PATH 路由包
+
+零外部依赖的 Go 包，面向 BGP-4 边界路由器路由引擎，覆盖：
+
+- `UPDATE` 原始字节流及完整消息编解码，支持 `Withdrawn Routes`、全部属性标志和 `NLRI`。
+- RFC 7911 `ADD-PATH`：撤销路由与可达 NLRI 两个方向可独立协商，每条前缀前精确编解码 4 字节 `PathID`。
+- RFC 6793 §4.2.3：`AS_PATH` / `AS4_PATH` 合并、`AS_SET` 与 `AS_CONFED_*` 跳数规则、`AGGREGATOR` / `AS4_AGGREGATOR` 重建和本地 AS 环路检测。
+- 确定性 Best-Path：MED 按首跳 AS 分组过滤，之后依次比较 `LOCAL_PREF`、有效 `AS_PATH`、`ORIGIN`、eBGP/iBGP、IGP 度量、`CLUSTER_LIST`、Originator/RouterID、对等体 IP。
+- 线程安全的每 Peer `AdjRIBIn`，以 `(Prefix, PathID)` 为独立键。
+
+## 快速使用
+
+```go
+import (
+	"net/netip"
+
+	"prescreen.local/ps-512327ddf7"
+)
+
+func decodeAndInstall(wire []byte, peer bgp.PeerInfo, rib *bgp.AdjRIBIn) error {
+	opts := bgp.AddPathBoth(true)
+	update, err := bgp.DecodeUpdate(wire, opts)
+	if err != nil {
+		return err
+	}
+	_, err = rib.ApplyUpdate(update, peer)
+	return err
+}
+
+func selectRoute(rib *bgp.AdjRIBIn, prefix netip.Prefix) (*bgp.Path, error) {
+	return rib.Best(prefix, bgp.BestPathOptions{AlwaysCompareMED: false})
+}
+```
+
+`ApplyUpdate` 先处理撤销，再处理新增/替换；任一路径属性解析失败或合并后发现本地 AS 环路时，整个 UPDATE 原子回滚。撤销只删除精确的 `(Prefix, PathID)`，不会影响同前缀的其他 `PathID`。
+
+## 测试
+
+```sh
+go test ./...
+go test -race ./...
+```
+
+测试覆盖 4 字节 AS 跨旧路由器合并、`AS_SET`/`AS_CONFED_*` 计数、`AGGREGATOR` 重建、MED 非传递性下的输入顺序无关性、`ADD-PATH` 同前缀多路径增删、畸形属性长度和完整消息往返。
