@@ -1,1 +1,26 @@
-QUIC 对端可以连续发送 NEW_CONNECTION_ID 与 RETIRE_CONNECTION_ID，攻击者借此让本端保存海量连接 ID，或让每次退役都触发本端补发新 ID 以放大流量。为C++17 QUIC 栈写供帧处理循环调用的连接 ID 管理库，active_connection_id_limit 由本端传输参数给出：对端发来 NEW_CONNECTION_ID 时，CID 长度须在 1 到 20，否则 FRAME_ENCODING_ERROR；retire_prior_to 大于序号为 FRAME_ENCODING_ERROR；序号相同而内容不同为 PROTOCOL_VIOLATION，内容相同的重复帧无操作；处理退役要求后仍保存的有效 ID 数超过限制为 CONNECTION_ID_LIMIT_ERROR；零长度 CID 的连接收到该帧为 PROTOCOL_VIOLATION；对端发来 RETIRE_CONNECTION_ID，序号大于等于本端已发放的最大序号加一为 PROTOCOL_VIOLATION，重复退役同一序号无操作；本端因退役补发新 ID 的累计数量不得超过已退役数，且每个到达的数据包最多触发一次补发。用超限、序号相同内容不同、retire_prior_to 越界、洪泛退役和零长度连接验证。
+QUIC 对端可以连续发送 NEW_CONNECTION_ID 与 RETIRE_CONNECTION_ID，攻击者借此让本端保存海量连接 ID，或让每次退役都触发本端补发新 ID 以放大流量。本项目提供一个供 C++17 QUIC 帧处理循环调用的连接 ID 管理库。
+
+## API
+
+核心入口位于 `include/quic/connection_id_manager.h`：
+
+- `on_new_connection_id()` 校验并处理对端发送的 NEW_CONNECTION_ID。
+- `on_retire_connection_id()` 校验对端发送的 RETIRE_CONNECTION_ID，并在必要时返回已分配的补发序号。
+- `begin_packet()` / `end_packet()` 标记一个接收数据包的处理范围；一个包内最多授予一次补发。
+- `ConnectionIdManagerConfig::active_connection_id_limit` 对应本端传输参数，默认值为 QUIC 要求的最小值 2。
+
+错误码映射到 QUIC 传输错误：
+
+- CID 长度不在 1 到 20，或 `retire_prior_to > sequence_number`：`FRAME_ENCODING_ERROR`。
+- 同序号 CID/重置令牌不同、零长度 CID 连接收到 NEW_CONNECTION_ID、非法 RETIRE_CONNECTION_ID：`PROTOCOL_VIOLATION`。
+- 执行 `retire_prior_to` 后仍超过活动 CID 限制：`CONNECTION_ID_LIMIT_ERROR`。
+
+重复 NEW_CONNECTION_ID 与重复 RETIRE_CONNECTION_ID 都是幂等的。补发序号由管理器分配，累计补发数不会超过唯一退役序号数。
+
+## 构建与测试
+
+```sh
+cmake -S . -B build
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
