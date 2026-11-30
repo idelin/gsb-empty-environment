@@ -1,7 +1,70 @@
-服务器可信启动远程证明引擎（Remote Attestation Verifier）与 UEFI 安全基线审核模块在核验宿主机上报的启动度量证据并签发集群身份凭证前，需要对 TCG PC Client Platform Firmware Profile（PFP 2.0）Crypto-Agile 二进制事件日志（`TCG_PCR_EVENT2`）及 TPM 2.0 硬件签名的 `PCR[0..7]` 摘要快照执行静态一致性核验，阻断攻击者篡改事件日志隐藏恶意 `EV_EFI_BOOT_SERVICES_DRIVER`（UEFI Bootkit）、利用 `Spec ID Event03` 算法表畸形制造解析分歧、伪造或省略 `EV_SEPARATOR` 边界事件欺骗固件启动阶段划分，或重放与 TPM 2.0 硬件实测 `PCR[0..7]` 不匹配的伪造事件链。请在当前仓库中实现一个可嵌入的 C++17 静态库（仅提供头文件与库接口，零第三方依赖，自行实现 FIPS 180-4 SHA-256，`-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警编译）：
+# TCG PFP 2.0 Remote Attestation Verifier
 
-1. **TCG PFP 2.0 `Spec ID Event03` 头解析与 Crypto-Agile `TCG_PCR_EVENT2` 边界核验**：解析二进制事件日志首条传统记录 `TCG_PCR_EVENT`（小端 `PCRIndex == 0`、`EventType == EV_NO_ACTION (0x00000003)`、20 字节全零 `Digest`、`EventSize`），校验其载荷中的 `TCG_EfiSpecIDEventStruct`：签名精确为 16 字节 `"Spec ID Event03\0"`、`specVersionMajor == 2`、`specVersionMinor == 0`、`uintnSize == 2`（64 位 UEFI），解析 `numberOfAlgorithms` 及各 `(algorithmId, digestSize)` 算法映射表（强制包含 `TPM_ALG_SHA256 (0x000B, digestSize == 32)`，支持 `TPM_ALG_SHA384 (0x000C, digestSize == 48)` 与 `TPM_ALG_SHA1 (0x0004, digestSize == 20)`，严厉拦截重复算法 ID、`digestSize` 与算法规范不符或 `vendorInfoSize` 越出 `EventSize`）；顺序解析后续全部 `TCG_PCR_EVENT2` 记录（`PCRIndex`、`EventType`、`TPML_DIGEST_VALUES` 摘要数组、`EventSize`、`Event[]`），强制每条记录的摘要算法集合与 `Spec ID Event03` 声明完全一致且无重复、所有偏移与长度无 32/64 位回绕，且日志精准消费至输入末尾无截断或尾部隐藏字节（`EVENTLOG_TAIL_SMUGGLING`）。
-2. **精确重放 `PCR[0..7]` SHA-256 扩展链与 TPM 2.0 硬件快照比对**：自行实现标准 FIPS 180-4 SHA-256，初始化 `PCR[0..7]` 为 32 字节全零；严格按 TCG PFP 2.0 规范顺序重放日志中全部 `PCRIndex <= 7` 的事件：对所有 `EventType != EV_NO_ACTION (0x00000003)` 的事件，提取其 `TPM_ALG_SHA256` 32 字节摘要 `event_digest` 并执行 `PCR[idx] = SHA256(PCR[idx] || event_digest)`；强制 `EV_NO_ACTION` 事件绝不参与 PCR 扩展（确保软件重放逻辑与 TPM 硬件行为完全同构）；重放结束后将计算得到的 `PCR[0..7]` 逐项与调用方传入的 TPM 2.0 硬件签名基准值精确比对，精准拦截任意单比特失配（`PCR_REPLAY_MISMATCH`）。
-3. **`EV_SEPARATOR` 阶段边界防伪造与 `EV_EFI_BOOT_SERVICES_DRIVER` 哈希白名单核验**：核验 `PCR[0..7]` 每一个 PCR 均恰好记录一次 `EV_SEPARATOR (0x00000004)` 阶段边界事件（拦截缺失或重复 `EV_SEPARATOR` 攻击），强制其 `Event` 载荷长度精确为 `4` 字节且内容为 `0x00000000`（严厉拦截 `0xFFFFFFFF` 固件错误态及其他任意非标准载荷 `INVALID_SEPARATOR_PAYLOAD`），并计算 `SHA256(Event)` 与该条日志记录的 `TPM_ALG_SHA256` 摘要精确比对（阻断篡改分隔符摘要）；针对所有落于 `PCR[2]` 或 `PCR[4]` 的 `EV_EFI_BOOT_SERVICES_DRIVER (0x80000003)` 与 `EV_EFI_BOOT_SERVICES_APPLICATION (0x80000004)` 事件，解析其 `UEFI_IMAGE_LOAD_EVENT`（`ImageLocationInMemory`、`ImageLengthInMemory > 0`、`ImageLinkTimeAddress`、`LengthOfDevicePath` 及后续 `DevicePath` 字节，强制 `32 + LengthOfDevicePath <= EventSize`），严厉拦截出现在对应 PCR `EV_SEPARATOR` 之后的非法驱动加载（`POST_SEPARATOR_DRIVER_LOAD`），并将每条驱动/应用的 `TPM_ALG_SHA256` 测量摘要与调用方提供的受信任 UEFI 驱动哈希白名单逐项比对，阻断未授权或被篡改的 UEFI 固件驱动（`UNTRUSTED_EFI_DRIVER_DIGEST`）。
+零第三方依赖的 C++17 静态库，用于静态核验 TCG PC Client Platform Firmware Profile 2.0 Crypto-Agile 二进制事件日志，并重放 TPM 2.0 `PCR[0..7]` SHA-256 扩展链。
 
-交付头文件、源码、构建配置与单元测试，覆盖合法 TCG PFP 2.0 二进制事件日志（含 `Spec ID Event03`、`EV_NO_ACTION`、完整 `PCR[0..7]` `EV_SEPARATOR` 与白名单 `EV_EFI_BOOT_SERVICES_DRIVER` 且与 TPM 2.0 快照精确一致）全量通过、单条事件摘要篡改导致 `PCR[0..7]` 重放失配、日志尾部夹带未解析隐藏字节、`EV_NO_ACTION` 错误参与扩展区分核验、`EV_SEPARATOR` 缺失/重复或载荷为 `0xFFFFFFFF`/非标准值、`EV_SEPARATOR` 之后注入非法驱动加载，以及 `EV_EFI_BOOT_SERVICES_DRIVER` 摘要未命中受信任白名单等系统安全场景。
+## 组件
+
+- `include/tcg_attestation/attestation_verifier.h`：公共类型、状态码和验证接口。
+- `src/attestation_verifier.cpp`：`Spec ID Event03`、`TCG_PCR_EVENT2`、PCR 策略和 UEFI 镜像加载事件核验。
+- `src/sha256.cpp`：独立实现的 FIPS 180-4 SHA-256。
+- `tests/attestation_verifier_test.cpp`：无第三方测试框架的二进制事件日志安全用例。
+
+## 构建与测试
+
+```sh
+cmake -S . -B build
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
+
+库目标为 `tcg_attestation`，测试目标为 `attestation_verifier_test`。两个目标均使用：
+
+```text
+-std=c++17 -Wall -Wextra -Wconversion -Werror
+```
+
+如果系统的 `/usr/bin/ar` 被损坏的 `xcode-select` 状态拦截，可在 CMake 配置阶段显式指定真实归档器：
+
+```sh
+cmake -S . -B build \
+  -DCMAKE_AR=/Library/Developer/CommandLineTools/usr/bin/ar \
+  -DCMAKE_RANLIB=/Library/Developer/CommandLineTools/usr/bin/ranlib
+```
+
+## 公共接口
+
+```cpp
+using Sha256Digest = std::array<uint8_t, 32>;
+using PcrSnapshot = std::array<Sha256Digest, 8>;
+using TrustedDigestList = std::vector<Sha256Digest>;
+
+VerificationResult verify_pfp2_event_log(
+    const Bytes& event_log,
+    const PcrSnapshot& hardware_pcrs,
+    const TrustedDigestList& trusted_efi_digests
+);
+```
+
+`VerificationResult::status` 为 `VerificationStatus::Success` 表示通过；否则返回机器可读状态码、事件序号、字节偏移、PCR 编号和诊断信息。
+
+## 核验语义
+
+- 首条记录必须是 PCR 0 `EV_NO_ACTION` 传统 `TCG_PCR_EVENT`，其 20 字节摘要必须全零。
+- `Spec ID Event03` 必须使用精确 16 字节签名、版本 2.0、`uintnSize == 2`。
+- 强制声明 `TPM_ALG_SHA256`，并支持规范尺寸的 SHA-1 和 SHA-384；重复算法、错误摘要尺寸和 vendor 越界均被拒绝。
+- 每条 `TCG_PCR_EVENT2` 的摘要算法集合必须与 `Spec ID Event03` 完全一致，摘要内不得重复算法。
+- 所有长度和偏移均执行 32/64 位回绕与输入边界检查；输入必须被完整消费，尾部隐藏字节返回 `EVENTLOG_TAIL_SMUGGLING`。
+- PCR 从 32 字节全零开始，对所有 `PCRIndex <= 7` 且非 `EV_NO_ACTION` 的事件执行：
+
+```text
+PCR[idx] = SHA256(PCR[idx] || event_digest)
+```
+
+- `EV_NO_ACTION` 绝不参与扩展；重放结果逐字节比对硬件 `PCR[0..7]`，失配返回 `PCR_REPLAY_MISMATCH`。
+- `PCR[0..7]` 每个 PCR 必须恰好有一次 `EV_SEPARATOR`，其事件载荷必须是小端 `0x00000000`，且摘要必须等于 `SHA256(Event)`。
+- PCR 2/4 中的 UEFI Boot Services Driver/Application 必须满足 `UEFI_IMAGE_LOAD_EVENT` 边界，即 `32 + LengthOfDevicePath <= EventSize`。
+- PCR 2/4 的驱动或应用不得出现在对应分隔符之后；其 SHA-256 测量摘要必须命中调用方白名单。
+
+## 测试覆盖
+
+测试直接构造 TCG 二进制记录，覆盖合法完整日志、PCR 2 驱动与 PCR 4 应用、Crypto-Agile 三算法日志、PCR 重放失配、尾部夹带、`EV_NO_ACTION` 不扩展、分隔符缺失/重复/错误载荷/摘要篡改、分隔符后驱动加载、未授权驱动摘要、畸形 UEFI 镜像、算法表畸形、vendor 越界和 SHA-256 空输入标准向量。
