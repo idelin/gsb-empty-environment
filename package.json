@@ -1,0 +1,8 @@
+{
+  "name": "w01-b28ca92437",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --experimental-strip-types --test"
+  }
+}
