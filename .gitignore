@@ -1,0 +1,7 @@
+/build/
+/build-*/
+*.o
+*.a
+tdx_audit_tests
+compile_commands.json
+.DS_Store
