@@ -1,0 +1,5 @@
+/build/
+*.o
+*.obj
+sgx_verifier_tests
+*.tmp
