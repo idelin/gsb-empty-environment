@@ -1,0 +1,2 @@
+/Library/Developer/CommandLineTools/usr/bin/ar qc libpku_audit.a CMakeFiles/pku_audit.dir/src/pku_audit.cpp.o
+/Library/Developer/CommandLineTools/usr/bin/ranlib libpku_audit.a
