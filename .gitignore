@@ -1,0 +1,19 @@
+# Build artifacts
+build/
+build-cmake/
+cmake-out/
+build-make/
+out/
+*.o
+*.a
+apkguard_tests
+apk-audit
+apkguard_cli
+fixtures/
+compile_commands.json
+
+# Editor / OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
