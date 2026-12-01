@@ -1,0 +1,18 @@
+# Indirect neverallow violation through Attribute expansion.
+# Expected gate result: FAIL (exit 1), code NEVERALLOW_VIOLATION.
+
+attribute web_domain;
+attribute restricted_target;
+
+type httpd_t;
+type unconfined_t;
+
+typeattribute httpd_t web_domain;
+typeattribute unconfined_t restricted_target;
+
+# Baseline: the concrete web domain must never inject into unconfined_t.
+neverallow httpd_t unconfined_t:process { ptrace dyntransition setcurrent };
+
+# Over-broad rule written against attributes; expansion yields
+# allow httpd_t unconfined_t:process ptrace and violates the neverallow.
+allow web_domain restricted_target:process ptrace;

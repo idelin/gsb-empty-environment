@@ -1,0 +1,48 @@
+# Compliant minimal least-privilege TE matrix for the sepolicy-gate demo.
+# Expected gate result: PASS (exit 0), no findings.
+
+attribute domain;
+attribute net_domain;
+attribute mcs_constrained_type;
+
+type httpd_t;
+type httpd_exec_t;
+type httpd_script_exec_t;
+type httpd_content_t;
+type httpd_worker_t;
+type init_t;
+type kernel_t;
+type unconfined_t;
+type init_exec_t;
+
+typeattribute httpd_t domain, net_domain;
+typeattribute httpd_worker_t domain;
+typeattribute init_t domain;
+typeattribute kernel_t domain;
+typeattribute unconfined_t domain;
+typeattribute httpd_t mcs_constrained_type;
+
+role role_r;
+roletype role_r httpd_t httpd_worker_t;
+user user_u;
+userrole user_u role_r;
+
+mcs_category c1;
+mcs_label httpd_t c1;
+
+# The web service may execute its own binary and read static content only.
+allow httpd_t httpd_exec_t:file { read open execute getattr };
+allow httpd_t httpd_content_t:file { read open getattr };
+allow httpd_worker_t httpd_content_t:file { read open getattr };
+allow httpd_worker_t httpd_exec_t:file { read open execute getattr };
+
+# Bounded transition into a confined worker domain; the entrypoint is never
+# writable by the source domain, so the transition cannot be planted.
+type_transition httpd_t httpd_exec_t:process httpd_worker_t;
+allow httpd_t httpd_worker_t:process transition;
+allow httpd_worker_t httpd_exec_t:file entrypoint;
+
+# Security baselines that must never be violated.
+neverallow httpd_t init_t:process { ptrace dyntransition setcurrent };
+neverallow httpd_t init_exec_t:file { write append relabelto create };
+neverallow { domain } { init_t kernel_t unconfined_t }:process ptrace;

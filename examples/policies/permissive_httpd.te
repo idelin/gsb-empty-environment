@@ -1,0 +1,13 @@
+# Restricted network service domain mistakenly marked permissive.
+# Expected gate result: FAIL (exit 1), code PERMISSIVE_RESTRICTED_DOMAIN.
+
+attribute domain;
+
+type httpd_t;
+type unconfined_t;
+
+typeattribute httpd_t domain;
+typeattribute unconfined_t domain;
+
+# Production release must never ship a permissive httpd_t.
+permissive httpd_t;

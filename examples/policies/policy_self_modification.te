@@ -1,0 +1,7 @@
+# Low-trust domain holding security policy control permissions.
+# Expected gate result: FAIL (exit 1), PRIV_ESCAPE_PATH via policy-control.
+
+type httpd_t;
+type security_t;
+
+allow httpd_t security_t:security { load_policy setenforce };

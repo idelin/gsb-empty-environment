@@ -1,0 +1,12 @@
+# Direct process injection from a container domain into kernel_t.
+# Expected gate result: FAIL (exit 1), PRIV_ESCAPE_PATH via process-injection.
+
+attribute domain;
+
+type container_t;
+type kernel_t;
+
+typeattribute container_t domain;
+typeattribute kernel_t domain;
+
+allow container_t kernel_t:process ptrace;

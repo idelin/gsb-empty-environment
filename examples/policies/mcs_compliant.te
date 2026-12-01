@@ -1,0 +1,20 @@
+# MCS-compliant tenant isolation: both tenant types carry
+# mcs_constrained_type so the kernel enforces c1/c2 category boundaries.
+# Expected gate result: PASS (exit 0); cross-category allows are recorded as
+# informational MCS_CROSS_TENANT_ALLOW only.
+
+attribute mcs_constrained_type;
+
+type container_tenant_a_t;
+type container_tenant_b_t;
+
+typeattribute container_tenant_a_t mcs_constrained_type;
+typeattribute container_tenant_b_t mcs_constrained_type;
+
+mcs_category c1;
+mcs_category c2;
+mcs_label container_tenant_a_t c1;
+mcs_label container_tenant_b_t c2;
+
+allow container_tenant_a_t container_tenant_b_t:file { read write open getattr };
+allow container_tenant_b_t container_tenant_a_t:file { read write open getattr };

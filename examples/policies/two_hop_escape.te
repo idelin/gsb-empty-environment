@@ -1,0 +1,29 @@
+# Two-hop write-script + type_transition privilege escalation.
+# Expected gate result: FAIL (exit 1), code PRIV_ESCAPE_PATH with chain
+# httpd_t -> httpd_cgi_t -> init_t.
+
+attribute domain;
+
+type httpd_t;
+type cgi_script_t;
+type httpd_cgi_t;
+type init_script_t;
+type init_t;
+
+typeattribute httpd_t domain;
+typeattribute httpd_cgi_t domain;
+typeattribute init_t domain;
+
+# Hop 1: httpd can plant and execute a CGI script entrypoint and transition
+# into the intermediate script domain.
+allow httpd_t cgi_script_t:file { create open read write append execute getattr };
+type_transition httpd_t cgi_script_t:process httpd_cgi_t;
+allow httpd_t httpd_cgi_t:process transition;
+allow httpd_cgi_t cgi_script_t:file entrypoint;
+
+# Hop 2: the CGI domain plants an init script entrypoint and transitions to
+# the high-privilege init_t domain.
+allow httpd_cgi_t init_script_t:file { create open read write append execute getattr };
+type_transition httpd_cgi_t init_script_t:process init_t;
+allow httpd_cgi_t init_t:process transition;
+allow init_t init_script_t:file entrypoint;
