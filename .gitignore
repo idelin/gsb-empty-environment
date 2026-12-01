@@ -1,0 +1,7 @@
+build/
+build-manual/
+luks2_fixtures/
+*.o
+*.a
+compile_commands.json
+.DS_Store
