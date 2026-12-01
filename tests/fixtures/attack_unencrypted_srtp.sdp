@@ -1,0 +1,9 @@
+v=0
+o=attacker 2890844526 2890844526 IN IP4 203.0.113.10
+s=bypass attempt
+c=IN IP4 203.0.113.10
+t=0 0
+m=audio 5004 RTP/SAVP 111
+a=rtpmap:111 opus/48000/2
+a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:dvlI69rZ3fQ8kQ2xY7nM4pR6tVw9bC1eH3jK5mN8qA= UNENCRYPTED_SRTP
+

@@ -1,0 +1,14 @@
+/build/
+/build-*/
+cmake-build-*/
+*.o
+*.obj
+*.a
+*.so
+*.dylib
+*.exe
+/sbc_audit
+/test_sip
+/test_sdp
+/test_stream
+.DS_Store
