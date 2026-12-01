@@ -1,0 +1,10 @@
+# This policy intentionally contains the audited anti-patterns.
+table inet vulnerable {
+  chain input {
+    type filter hook input priority 0; policy accept;
+    ct state { established, related } accept
+    tcp dport { 22, 2379 } accept
+    ip daddr 169.254.169.254 drop
+    tcp dport 22 drop
+  }
+}

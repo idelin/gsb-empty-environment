@@ -1,0 +1,20 @@
+# Legal least-privilege policy accepted by the audit engine.
+table inet secure {
+  chain input {
+    type filter hook input priority 0; policy drop;
+    ct state invalid drop
+    ip frag-off & 0x1fff != 0 drop
+    ct state { established, related } accept
+    ip saddr 10.0.0.0/24 tcp dport 22 accept
+    ip daddr 169.254.169.254 drop
+    tcp dport { 22, 2379 } drop
+  }
+
+  chain forward {
+    type filter hook forward priority 0; policy accept;
+    ct state invalid drop
+    ip frag-off & 0x1fff != 0 drop
+    tcp dport 2379 drop
+    drop
+  }
+}

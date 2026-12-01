@@ -1,0 +1,7 @@
+/build/
+/build-*/
+/*.log
+/*.o
+/*.a
+/nft_audit_tests
+/nft_audit_cli
