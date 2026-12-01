@@ -1,0 +1,9 @@
+/build/
+/build-*/
+*.o
+*.obj
+*.a
+*.so
+*.dylib
+compile_commands.json
+*.elf
