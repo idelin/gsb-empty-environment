@@ -1,0 +1,6 @@
+/build/
+/build-*/
+*.o
+*.a
+*.dSYM/
+/pg_guard_tests
