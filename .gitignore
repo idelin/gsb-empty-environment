@@ -1,0 +1,6 @@
+/build/
+/build-*/
+*.o
+*.a
+ebpf_guard_tests
+compile_commands.json
