@@ -1,0 +1,2 @@
+/Library/Developer/CommandLineTools/usr/bin/ar qc libmpgre.a CMakeFiles/mpgre.dir/src/error.cpp.o CMakeFiles/mpgre.dir/src/checksum.cpp.o CMakeFiles/mpgre.dir/src/prefix.cpp.o CMakeFiles/mpgre.dir/src/replay.cpp.o CMakeFiles/mpgre.dir/src/authority.cpp.o CMakeFiles/mpgre.dir/src/verifier.cpp.o
+/Library/Developer/CommandLineTools/usr/bin/ranlib libmpgre.a

@@ -1,0 +1,10 @@
+/build/
+/build-make/
+/build-cmake/
+*.o
+*.obj
+*.a
+*.dSYM/
+/mpgre_tests
+/mpgre_check
+*.log
