@@ -1,0 +1,14 @@
+# CMake / build trees
+/build/
+/build-*/
+cmake-build-*/
+
+# Test scratch data (tests use $TMPDIR by default)
+.aries-tests/
+aries-quickstart-data/
+
+# Editor / OS
+.DS_Store
+*.o
+*.obj
+compile_commands.json
