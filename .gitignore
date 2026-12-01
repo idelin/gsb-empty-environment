@@ -1,0 +1,15 @@
+# CMake / build artifacts
+/build/
+/build-*/
+*.o
+*.obj
+*.a
+compile_commands.json
+
+# Generated test vectors
+/pdfsec-fixtures/
+*.pdf
+
+# Editor / OS
+.cache/
+.DS_Store
