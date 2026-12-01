@@ -1,0 +1,8 @@
+/build/
+/landlock_tests
+/landlock_direct_tests
+*.o
+*.obj
+*.a
+*.lib
+*.dSYM/
