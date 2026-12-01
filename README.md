@@ -1,1 +1,91 @@
-ARM64 虚拟化宿主机管理程序在向 ARM SMMUv3 硬件提交 Stream Table Entry（STE）与 Stage-1 Context Descriptor（CD）配置前，需要一套可嵌入VMM管理面的纯 C++17 核验库（无第三方依赖，`-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警编译），直接解析原始 64 字节 STE 与 64 字节 CD 二进制结构，阻断设备 Bypass 直通绕过、VMID 碰撞与 TLB 跨租户污染。库须实现：1）严格解析 64 字节 STE（`V`、`Config[3:1]`、`S1Fmt`、`S1ContextPtr`、`S1CDMax`、`EATS`、`S2VMID`、`S2T0SZ`、`S2SL0`、`S2TG`、`S2PS`、`S2AA64`、`S2TTB`、`S2PTW`），拦截 `Config=0b100`（Bypass 绕过翻译直通物理内存）分配给租户直通设备、拦截 `V=1` 但保留位非零或 `S1ContextPtr`/`S2TTB` 未对齐，并检查 `S2AA64=1`、`S2T0SZ` 与 `S2SL0`/`S2TG` 组合符合架构有效范围；2）解析 64 字节 Stage-1 CD（`V`、`T0SZ`/`T1SZ`、`TG0`/`TG1`、`EPD0`/`EPD1`、`AA64`、`ASID`、`TTB0`/`TTB1`），核对当 STE 启用嵌套翻译（`Config=0b111`）时 `S2PTW=1`（受保护表遍历，防止恶意 Stage-1 页表指向 Device 内存引发硬件异常）以及 `EATS` 仅在设备具备安全 ATS 隔离策略时启用；3）审计全局 StreamID 到 `(S2VMID, S2TTB)` 与 `(ASID, TTB0)` 的租户隔离映射：拦截不同租户的 StreamID 共享相同 `S2VMID` 或相同 `S2TTB`、拦截单租户下不同页表根复用同一 `ASID` 导致 TLB 别名，并校验修改或停用 STE/CD 后命令队列中存在对应的 `CMD_CFGI_STE`/`CMD_TLBI_S12_VMALL` + `CMD_SYNC` 失效序列；4）单元测试覆盖合规嵌套翻译 STE/CD 校验、`Config=Bypass` 拦截、跨租户 `S2VMID` 碰撞、非法 `S2T0SZ/S2SL0` 组合与缺失 `CMD_SYNC` 失效屏障检测。
+# smmu_verify
+
+面向 ARM64 虚拟化宿主机 VMM 管理面的 ARM SMMUv3 配置核验库。库为纯 C++17、无第三方依赖，
+直接解析小端序的 64 字节 STE 与 64 字节 Stage-1 CD，并在 VMM 向硬件提交配置前给出可审计的
+错误诊断。
+
+## 构建与测试
+
+```sh
+cmake -S . -B build -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Debug
+cmake --build build -j
+ctest --test-dir build --output-on-failure
+```
+
+库与测试均使用 `-std=c++17 -Wall -Wextra -Wconversion -Werror` 编译。
+
+## 解析字段
+
+`parse_ste()` 与 `parse_cd()` 接受 `std::array<std::uint8_t, 64>`，按小端序装载 8 个
+64 位字。
+
+STE：
+
+- `V` bit 0
+- `Config[3:1]`
+- `S1Fmt[5:4]`
+- `S1ContextPtr[51:6]`（解析结果还原为完整地址，要求 64 字节对齐）
+- `S1CDMax[63:59]`
+- `EATS[29:28]`（第 1 个 64 位字）
+- `S2VMID[15:0]`
+- `S2T0SZ[37:32]`、`S2SL0[39:38]`、`S2TG[47:46]`、`S2PS[50:48]`
+- `S2AA64` bit 51、`S2PTW` bit 54
+- `S2TTB[51:4]`（第 3 个 64 位字，解析结果要求 16 字节对齐）
+
+CD：
+
+- `V` bit 31
+- `T0SZ[5:0]`、`TG0[7:6]`、`EPD0` bit 14
+- `T1SZ[21:16]`、`TG1[23:22]`、`EPD1` bit 30
+- `AA64` bit 41
+- `ASID[63:48]`
+- `TTB0[51:4]`（第 2 个 64 位字）
+- `TTB1[51:4]`（第 3 个 64 位字）
+
+## 核验策略
+
+`validate_ste()` 执行：
+
+- `V=1` 时拒绝已知保留位非零，包括 STE 第 4 至第 8 个 64 位字。
+- 拦截租户直通设备的 `Config=0b100`（Bypass），除非显式设置
+  `StePolicy::tenant_passthrough_device=false`。
+- 检查 Stage-1 context 指针、Stage-2 根表指针的非空与对齐。
+- Stage-2 配置要求 `S2AA64=1`，并检查 `S2TG`、`S2SL0`、`S2PS` 编码，以及
+  `S2T0SZ` 与起始层级/页表粒度是否满足最多 16 个级联表的架构约束。
+- 嵌套翻译 `Config=0b111` 要求 `S2PTW=1`。
+- `EATS!=0` 要求 `StePolicy::secure_ats_isolation=true`。
+
+`validate_cd()` 检查 CD 有效位、AArch64 表格式、TG/TZ 编码、根表对齐，以及至少一个有效
+Stage-1 根表。`verify_nested_translation()` 将 STE 与 CD 的检查合并，并要求 STE 确为
+`Config=0b111`。
+
+## 全局隔离审计
+
+```cpp
+std::vector<smmu::StreamBinding> bindings = /* StreamID 对应的 STE/CD */;
+smmu::StePolicy policy;
+policy.tenant_passthrough_device = true;
+policy.secure_ats_isolation = false;
+
+smmu::CheckResult isolation = smmu::audit_stream_bindings(bindings, policy);
+if (!isolation.ok()) {
+    std::cerr << isolation.summary();
+}
+```
+
+审计会合并单条 STE/CD 校验结果，并额外拦截：
+
+- 不同租户的 StreamID 共用同一 `S2VMID`。
+- 不同租户的 StreamID 共用同一 `S2TTB`。
+- 同一租户的同一 `ASID` 指向不同的 `TTB0`。
+- 同一 StreamID 被绑定给不同租户或重复绑定。
+
+## 失效序列审计
+
+`audit_invalidation_sequence()` 检查一个修改/停用操作之后，命令队列中是否存在：
+
+1. 目标 `StreamID` 对应的 `CMD_CFGI_STE`
+2. `CMD_TLBI_S12_VMALL`
+3. 位于以上两条命令之后的 `CMD_SYNC`
+
+该函数只审计调用方提供的命令队列；修改前由调用方按 SMMUv3 命令寄存器语义入队和提交。
