@@ -1,0 +1,6 @@
+/build/
+/build-*/
+*.o
+*.a
+/gsb_tests
+/gsb_tests_san
