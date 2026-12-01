@@ -1,0 +1,2 @@
+/usr/bin/ar qc libextsort.a CMakeFiles/extsort.dir/src/sorter.cpp.o CMakeFiles/extsort.dir/src/block_store.cpp.o
+/usr/bin/ranlib libextsort.a

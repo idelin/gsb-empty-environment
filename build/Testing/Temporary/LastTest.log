@@ -1,0 +1,40 @@
+Start testing: Dec 02 05:23 CST
+----------------------------------------------------------
+1/1 Testing: extsort_tests
+1/1 Test: extsort_tests
+Command: "/home/delin/.local/share/gsb-workbench/pointwise-202611/formal-infrastructure-20261202/uid-46774/workspace-2/build/tests/extsort_tests"
+Directory: /home/delin/.local/share/gsb-workbench/pointwise-202611/formal-infrastructure-20261202/uid-46774/workspace-2/build/tests
+"extsort_tests" start time: Dec 02 05:23 CST
+Output:
+----------------------------------------------------------
+[ OK ] empty_input_produces_nothing
+[ OK ] single_record_roundtrip
+[ OK ] stable_order_matches_stable_sort_random
+[ OK ] all_equal_keys_preserve_input_order
+[ OK ] temp_file_store_leaves_no_files
+[ OK ] oversized_record_does_not_crash
+[ OK ] tiny_budget_forces_two_way_merges
+[ OK ] large_random_matches_stable_sort
+[ OK ] zero_length_values_and_keys_survive
+[ OK ] peak_engine_memory_within_hard_budget
+[ OK ] replacement_selection_doubles_in_memory_run_length
+[ OK ] aggregation_sum_min_max_first
+[ OK ] top_n_truncates_plain_and_aggregated_output
+[ OK ] early_sink_abort_leaves_no_temp_files
+[ OK ] temp_file_store_respects_memory_budget
+[ OK ] invalid_budget_is_rejected
+[ OK ] selection_tree_matches_brute_force
+[ OK ] selection_tree_rebuild_after_status_change
+[ OK ] intermediate_blocks_are_released_eagerly
+[ OK ] aggregate_output_is_sorted_and_complete
+
+20 test(s) passed
+<end of output>
+Test time =   0.08 sec
+----------------------------------------------------------
+Test Passed.
+"extsort_tests" end time: Dec 02 05:23 CST
+"extsort_tests" time elapsed: 00:00:00
+----------------------------------------------------------
+
+End testing: Dec 02 05:23 CST
