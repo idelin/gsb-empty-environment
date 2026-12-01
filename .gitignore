@@ -1,0 +1,7 @@
+build/
+build-tsan/
+*.o
+*.a
+*.so
+*.dSYM/
+.cache/
