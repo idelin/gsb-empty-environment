@@ -1,0 +1,9 @@
+/build/
+*.o
+*.a
+*.obj
+*.exe
+test_core
+test_der
+ncv_example
+*.dSYM/
