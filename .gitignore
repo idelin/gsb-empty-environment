@@ -1,0 +1,6 @@
+/build/
+/build-*/
+/install-test/
+*.o
+*.a
+CTestTestfile.cmake
