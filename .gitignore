@@ -1,0 +1,6 @@
+build/
+build-*/
+*.o
+*.obj
+nvme_guard_tests
+*.dSYM/
