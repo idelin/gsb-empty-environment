@@ -1,0 +1,79 @@
+// 合法的低代码规则脚本：订单折扣计算（应被引擎放行）
+// 覆盖：变量声明、函数/箭头函数、对象/数组字面量、安全解构、
+// 成员访问、可选链、模板字符串、拼接、条件/循环、try/catch/finally、
+// switch、正则、安全的 Object.assign 与对象展开。
+
+const ORDER_LEVELS = { standard: 1, vip: 2 };
+const utils = {
+  doubleValue(n) {
+    return n * 2;
+  },
+};
+
+function calculateDiscount(order, user) {
+  let rate = 0.9;
+  if (user.level === 'vip') {
+    rate = 0.8;
+  } else if (order.amount > 1000) {
+    rate = 0.95;
+  }
+
+  switch (order.kind) {
+    case 'express':
+      rate -= 0.05;
+      break;
+    default:
+      break;
+  }
+
+  const { amount = 0, items = [] } = order;
+  let total = 0;
+  for (const item of items) {
+    total += item.price * item.qty;
+  }
+
+  let guard = 0;
+  while (guard < 3) {
+    total += guard;
+    guard += 1;
+  }
+
+  const doubled = utils.doubleValue(total);
+  const adjusted = doubled * rate;
+  const orderId = String(order.id).replace(/\D/g, '');
+  const label = 'order-' + orderId;
+  const itemCount = order?.items?.length ?? 0;
+  const summary = `合计 ${adjusted.toFixed(2)}，件数 ${itemCount}，等级 ${ORDER_LEVELS.standard}`;
+
+  const safeDefaults = { currency: 'CNY', rounded: false };
+  const record = {};
+  const keyName = 'displayName';
+  record[keyName] = label;
+  const merged = { ...safeDefaults, amount, label, itemCount };
+  const assigned = Object.assign({}, { source: 'rule-engine', version: 1 });
+
+  try {
+    const parsed = JSON.parse('{"ok": true, "currency": "CNY"}');
+    merged.parsedOk = parsed.ok;
+  } catch (err) {
+    merged.parseError = String(err);
+  } finally {
+    console.log('rule finished');
+  }
+
+  console.log(summary, assigned.source, record.displayName);
+  return { total: adjusted, label, merged };
+}
+
+const demoOrder = {
+  id: 1001,
+  kind: 'express',
+  amount: 1280,
+  items: [
+    { price: 100, qty: 2 },
+    { price: 50, qty: 1 },
+  ],
+};
+const demoUser = { level: 'vip' };
+const output = calculateDiscount(demoOrder, demoUser);
+console.log(output);
