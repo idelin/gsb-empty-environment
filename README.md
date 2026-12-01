@@ -1,1 +1,41 @@
-企业零信任 SSH 堡垒机与短生命周期证书签发系统在校验用户或主机提交的 OpenSSH 证书（`ssh-ed25519-cert-v01@openssh.com`、`ecdsa-sha2-nistp256-cert-v01@openssh.com`、`rsa-sha2-256-cert-v01@openssh.com`）时，需要一套可导入认证服务的纯 Go 标准库二进制核验包（不依赖 `golang.org/x/crypto/ssh`），直接解析原始 SSH 线格式证书字节，阻断用户/主机证书混淆、未知关键限制静默忽略与空 Principal 通配提权。包内须实现：1）严格按 OpenSSH `PROTOCOL.certkeys` 规范逐字段解析二进制线格式（大端 `uint32` 长度前缀 string、`uint64` serial/valid_after/valid_before、`uint32` type）：完整提取 `nonce`、主体公钥、`serial`、`type`（`1=USER`、`2=HOST`）、`key_id`、`valid_principals`、`critical_options`、`extensions`、`reserved`（必须为空）、`signature_key`（CA 公钥）及 `signature`，拒绝任意未消费尾部字节或长度越界；2）独立验证 CA 签名：使用 Go 标准库 `crypto/ed25519`/`crypto/ecdsa`/`crypto/rsa` 对从证书起始至 `signature` 字段前全部原始字节验签，核对 CA 公钥命中对应类型的受信任 CA 列表，并拒绝废弃的 `ssh-rsa`（SHA-1）签名算法；3）强制执行零信任授权语义：严格校验 `type` 与当前认证场景一致（严禁 `HOST` 证书用于用户登录）、校验 `valid_after <= now < valid_before` 且总有效期不超过策略上限、拦截空的 `valid_principals` 列表（阻断通配符误放行）并核对目标用户名/主机名精确命中列表；解析按字典序排列的 `critical_options` 键值表：遇到任何不在已知支持集（`source-address`、`force-command`、`verify-required`）内的关键选项必须按规范 **fail-closed 拒绝**，并对 `source-address` 执行逗号分隔 IPv4/IPv6 CIDR 精确匹配；4）Go 单元测试覆盖 Ed25519/ECDSA 证书全量验签、`USER`/`HOST` 类型混淆拒绝、未知 Critical Option fail-closed 拦截、空 `valid_principals` 拒绝、`source-address` CIDR 不匹配及过期证书拦截。
+# OpenSSH 证书核验包
+
+`certverify` 直接解析 OpenSSH v01 证书的原始线格式，不依赖
+`golang.org/x/crypto/ssh`，并使用 Go 标准库独立验证 CA 签名和零信任授权策略。
+
+## 支持范围
+
+- 证书类型：`ssh-ed25519-cert-v01@openssh.com`、
+  `ecdsa-sha2-nistp256-cert-v01@openssh.com`、
+  `ssh-rsa-cert-v01@openssh.com`（同时兼容
+  `rsa-sha2-256-cert-v01@openssh.com` 类型字符串）。
+- CA 密钥：Ed25519、ECDSA P-256、RSA。
+- CA 签名：Ed25519、ECDSA P-256，以及 RSA 的 `rsa-sha2-256` /
+  `rsa-sha2-512`。`ssh-rsa`（SHA-1）会被拒绝。
+- 关键选项：`source-address`、`force-command`、`verify-required`。
+  未知关键选项 fail-closed。
+
+## 使用
+
+```go
+cert, err := certverify.VerifyCertificate(rawBlob, certverify.VerifyOptions{
+    ExpectedType: certverify.CertificateTypeUser,
+    Principal:    "alice",
+    Now:          time.Now(),
+    MaxValidity:  24 * time.Hour,
+    UserCAs:      []crypto.PublicKey{userCA},
+    SourceAddress: "10.0.0.7",
+})
+if err != nil {
+    // errors.Is can distinguish signature, trust, type, expiry,
+    // principal, and critical-option failures.
+}
+_ = cert
+```
+
+`ParseCertificate` 只做严格线格式解析；`Certificate.Verify` 或
+`VerifyCertificate` 再执行 CA 信任、签名和授权策略校验。`VerifyOptions` 中的
+`TrustedCAs` 可按 `CertificateTypeUser` / `CertificateTypeHost` 配置 CA 列表，
+`UserCAs`、`HostCAs` 是等价便捷字段。`valid_principals` 为空时始终拒绝；
+该字段按 OpenSSH 规范解析为字符串内紧凑排列的多个 principal；证书中的
+principal 必须与目标用户名或主机名逐字精确匹配。
