@@ -7,3 +7,51 @@
 4. **`ID_CRED` 与 `CRED` 强绑定及 `EAD` 关键扩展拦截**：解密 `CIPHERTEXT_2`/`CIPHERTEXT_3` 后，校验 `ID_CRED_R`/`ID_CRED_I`（如 `kid` 单字节整数或 `x5t` 哈希）能唯一映射到可信凭证库中的 `CRED_R`/`CRED_I`，且该凭证实际参与 `MAC_2`/`MAC_3` 与 `Signature_or_MAC` 的 `external_aad` 计算；遇到带负标签（Critical）的未知 `EAD`（External Authorization Data）条目必须按规范立即中止握手，不得静默忽略。
 
 导出供宿主直接调用的 `Initiator`、`Responder`、`SuitePolicy`、`CredentialStore` 与 `TranscriptAudit` 结构，并配套覆盖全面对抗场景的 `go test` 单元测试，包括完整四消息握手成功、套件不支持触发协商重试、中间人篡改 `SUITES_I` 导致 `TH_2` / `MAC_2` 校验失败、替换 `ID_CRED_I` 触发 `MAC_3` 失败、非最短 CBOR 编码注入、未知关键 `EAD`（负标签）阻断以及连接标识 `C_I`/`C_R` 冲突检测。
+
+---
+
+## 实现说明
+
+包名与导入路径为 `edhoc`（模块路径见 `go.mod`）。实现仅依赖 Go 标准库，并内置 RFC 9528 的四个基础密码套件（X25519/P-256、EdDSA/ES256、AES-CCM）。
+
+### 消息与转录布局
+
+- `message_1`：CBOR 序列 `METHOD, SUITES_I, G_X, C_I, EAD_1`，数组形式的 `SUITES_I` 以最后一个元素作为 `selected_suite`。
+- `message_2`：最终 RFC 9528 形式，一个 `bstr` 包含 `G_Y || CIPHERTEXT_2`；`C_R` 位于加密的 `PLAINTEXT_2` 内。
+- `message_3` / `message_4`：各为一个 `bstr` 密文。
+- 最终 RFC 的 `TH_2 = H(G_Y, H(message_1))`。`C_R` 通过 `context_2` 与 `TH_3` 绑定；完整原始 `message_1`（含全部 `SUITES_I`）仍进入 `H(message_1)`，因此任何套件列表篡改都会改变 `TH_2`。
+- `TH_3 = H(TH_2, PLAINTEXT_2, CRED_R)`，`TH_4 = H(TH_3, PLAINTEXT_3, CRED_I)`，元素按 CBOR 序列编码。
+
+### 最小使用示例
+
+```go
+policy := edhoc.DefaultSuitePolicy()
+store, _ := edhoc.NewCredentialStore(initiatorCred, responderCred)
+
+initiator, _ := edhoc.NewInitiator(edhoc.InitiatorConfig{
+    Policy: policy, Store: store,
+    OwnCredentialID: initiatorCred.IDCred,
+    CI: edhoc.CIDInt(7), Method: 0, OfferedSuites: []int{0},
+})
+responder, _ := edhoc.NewResponder(edhoc.ResponderConfig{
+    Policy: policy, Store: store,
+    OwnCredentialID: responderCred.IDCred,
+    CR: edhoc.CIDInt(9),
+})
+
+m1, _ := initiator.Message1()
+m2, _ := responder.HandleMessage1(m1) // 若返回 Error Message，可用 initiator.HandleError 处理并重试
+m3, _ := initiator.HandleMessage2(m2)
+m4, _ := responder.HandleMessage3(m3)
+_ = initiator.HandleMessage4(m4)
+
+audit := initiator.Audit()
+suite, _ := edhoc.BuiltinSuite(0)
+_ = audit.VerifyTranscript(suite)
+```
+
+`Credential` 的 `CRED` 必须是对端可信库中实际参与转录/签名输入的序列化凭证；`x5t` 标识会自动校验 `SHA-256(CRED)` 截断值。`TranscriptAudit.VerifyTranscript` 可独立复核 `TH_2` / `TH_3` / `TH_4` 链。
+
+### 测试覆盖
+
+`go test ./...` 覆盖完整四消息握手、四个内置套件、METHOD 0–3、套件协商重试、伪造降级 Error Message、`SUITES_I` 篡改、`ID_CRED_I` 替换导致 `MAC_3`/签名失败、RFC 3610 AES-CCM 已知向量、非规范 CBOR 注入、关键 EAD 阻断以及 `C_I`/`C_R` 冲突和重放状态检查。
