@@ -1,0 +1,9 @@
+企业无线 802.1X 认证网关在支持隧道型 EAP（如 MS-PEAPv0 / PEAPv1 与 EAP-TTLS）时，面临经典的跨隧道中间人拼接攻击（Asokan Attack）：攻击者搭建伪造热点诱骗终端在其控制下完成无外层保护或不同外层 TLS 隧道的内层身份认证，同时将内层认证交换实时转发至真实企业认证服务器的合法外层 TLS 隧道内。如果认证网关未在完成内层认证后强制执行 Cryptobinding TLV（Type `0x000C`）双向交换，或计算 Compound MAC 时未同时绑定外层隧道导出密钥（Tunnel Key / `S-IMCK`）与内层方法导出密钥（`ISK`），就会误将攻击者拼接的会话放行。请为该 TypeScript（Node.js 18+）认证网关宿主构建一个可导入的零第三方依赖 Cryptobinding 与内层/外层密钥绑定验证组件（仅使用 TypeScript 与 `node:crypto`）。
+
+核心协议结构与安全不变量如下：
+1. **PEAP / EAP-TLV 二进制帧严格解析**：按 MS-PEAP 与 RFC 5281 规范解析 TLV 流：`[M(1bit) | R(1bit) | TLV Type(14bit)]` + `Length(16bit Big-Endian)` + `Value`。强制检验 `R` 保留位必须为 0、TLV 长度不得越界、流末尾不得留存截断碎片；遇到携带强制位 `M=1` 的未知 TLV Type 必须立即中止认证并返回协议错误，不得跳过。
+2. **Cryptobinding TLV（Type `0x000C`，固定 Value 长度 56 字节）字段约束**：精确解析 `Reserved(1B，须为0)`、`Version(1B，协议主版本)`、`Received Version(1B，对端最初宣告版本)`、`Sub-Type(1B：0=Binding Request，1=Binding Response)`、`Nonce(32B)` 与 `Compound MAC(20B)`。严格核对 `Received Version` 必须等于本端在隧道握手初期记录的真实对端宣告版本，任何版本回退企图（如将 PEAPv1 篡改为 PEAPv0）立即触发版本降级告警并阻断。
+3. **复合会话密钥链（`IMCK` / `CMK` / `IPM`）派生与 Compound MAC 校验**：实现逐轮内层方法链式密钥派生：从外层隧道导出的 `S-IMCK[0]`（60 字节）出发，每完成一轮内层认证后使用 `ISK`（32 字节，无密钥方法按规范置零但受策略门禁限制是否允许）经 `T-PRF`（基于 HMAC-SHA-1 的迭代扩展，标签 `"Inner Methods Compound Keys"`）派生 `IMCK[j] = S-IMCK[j](40B) || CMK[j](20B)`；使用 `CMK[j]` 对 `Cryptobinding TLV`（将 20 字节 `Compound MAC` 字段清零，并按配置附加外层 EAP Type 与可选 `Buffer`）计算 HMAC-SHA-1，并以 `crypto.timingSafeEqual` 比对。
+4. **状态机防拼接与策略强制门禁**：禁止在未完成任何内层认证前接受 `Binding Response`；禁止对同一 `Binding Request` 重复响应或跨隧道复用 `Nonce`；若策略启用 `requireCryptobinding=true` 且终端在收到 `Binding Request` 后直接跳过或返回 `Result TLV` 成功却缺失有效 `Binding Response`，状态机必须强制拒绝并禁止导出最终 `MSK`/`EMSK`。
+
+组件导出 `CryptobindingEngine`、`parseTlvStream`、`encodeCryptobindingTlv`、`deriveImck` 及结构化拒绝码，附带零外部依赖测试套件（使用 `node:test`），覆盖单轮与多轮内层认证正常绑定、Asokan 跨隧道拼接攻击（外层 `S-IMCK[0]` 不同导致 `Compound MAC` 失败）、`Received Version` 版本降级篡改、`Nonce` 跨请求重放、未知 `M=1` 强制 TLV 拒收、保留位非零及跳过 Cryptobinding 直接发送 `Result TLV` 等对抗场景。
