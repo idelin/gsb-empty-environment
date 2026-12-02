@@ -1,0 +1,5 @@
+在高性能集群的软件 RDMA（Soft-RoCE / 虚拟化 HCA）数据面中，队列对（QP）与内存区域（MR/MW）通过保护域（PD）和 32 位 `L_Key` / `R_Key` 实施硬件级租户隔离。如果设备模拟层或网卡驱动在校验远程 RDMA Write/Read/Atomic 请求时，未能严格绑定 PD 归属、忽略内存窗口（MW Type 1/Type 2）的绑定生命周期、或允许 64 位虚拟地址加传输长度回绕，远端受损节点即可利用猜解或过期 `R_Key` 跨租户读写宿主物理页。请为虚拟化 RDMA 宿主开发一个可直接嵌入的 C++17 内存键与访问控制校验库。
+
+模块须维护保护域（PD）、队列对（QP）、内存区域（MR）与内存窗口（MW）的状态表，并对 32 位内存键实施高 24 位索引与低 8 位递增校验标签（Key Tag）分离管理，确保区域注销或失效（Invalidate）后重用槽位时旧键立即失效。对每笔本地 SGE（Scatter-Gather Element）与远端 RDMA 操作（RDMA Read、RDMA Write、Compare-and-Swap、Fetch-and-Add），校验逻辑必须强制核对：目标 MR/MW 必须处于 `VALID` 状态且其 PD 与发起请求的 QP 所属 PD 严格一致；访问权限位（`LOCAL_WRITE`、`REMOTE_READ`、`REMOTE_WRITE`、`REMOTE_ATOMIC`、`MW_BIND`）必须满足操作要求，且注册 MR 时若开启 `REMOTE_WRITE` 或 `REMOTE_ATOMIC` 而未同时授予 `LOCAL_WRITE`，须在注册阶段即拒绝非法权限组合；对于 Type 2 内存窗口，必须额外校验其当前绑定的 `QP_Number` 与请求 QP 一致，且窗口有效范围不得超出父 MR 边界。地址与长度检查方面，除 0 长度读写特例按规范处理外，所有非零访问必须验证 `[va, va + len)` 无 64 位整数回绕且完全落入注册区间，远程原子操作还须强制 8 字节自然对齐。
+
+本库仅采用 C++17 标准库实现，无外部依赖，附带 CMake 构建配置与完整测试集。单元测试需覆盖正常 MR 注册与远程读写放行、跨 PD 盗用 `R_Key` 阻断、失效后旧 Key Tag 重放拒绝、Type 2 MW 跨 QP 越权访问拦截、虚拟地址加法回绕与越界检查、原子操作非 8 字节对齐拒收，以及非法权限位组合注册拦截。
