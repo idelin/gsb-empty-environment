@@ -1,0 +1,9 @@
+build/
+build-*/
+build-direct/
+samples/
+*.o
+*.obj
+pkinit_tests
+pkinit_inspect
+pkinit_gen_samples
