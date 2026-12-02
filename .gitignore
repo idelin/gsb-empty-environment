@@ -1,0 +1,10 @@
+# Build outputs
+/build*/
+compile_commands.json
+
+# Scratch/debug artifacts
+*.o
+*.a
+secoc_tests
+secoc_demo
+build-san/
