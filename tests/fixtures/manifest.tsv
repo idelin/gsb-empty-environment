@@ -1,0 +1,12 @@
+filename	mode	expected_rc	expected_code
+legal_method.abc	abc	0	
+legal_method.swf	swf	0	
+legal_cfg.swf	swf	0	
+bad_leb6_u30.abc	abc	1	LEB128_TOO_MANY_BYTES
+bad_leb6_u30.swf	swf	1	LEB128_TOO_MANY_BYTES
+bad_multiname.swf	swf	1	MULTINAME_REF_OUT_OF_RANGE
+bad_branch_middle.swf	swf	1	BRANCH_TARGET_NOT_INSTRUCTION_START
+bad_stack_underflow.swf	swf	1	STACK_UNDERFLOW
+bad_super_cycle.swf	swf	1	SUPER_CHAIN_CYCLE
+bad_rect.swf	swf	1	RECT_TRUNCATED
+bad_tag_truncated.swf	swf	1	TAG_BODY_TRUNCATED

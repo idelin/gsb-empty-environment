@@ -1,0 +1,19 @@
+# CMake build directories
+/build/
+/build-*/
+
+# Compiled artifacts
+*.o
+*.obj
+*.a
+*.lib
+*.dSYM/
+
+# Editor / OS noise
+.DS_Store
+.vscode/
+.idea/
+
+# Local fixture regeneration output (generated fixtures under tests/fixtures
+# are intentionally kept and used by the cli_fixtures CTest).
+tools/fixtures-out/
