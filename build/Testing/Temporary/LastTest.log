@@ -1,0 +1,25 @@
+Start testing: Dec 03 03:04 CST
+----------------------------------------------------------
+1/1 Testing: seccomp_bpf_tests
+1/1 Test: seccomp_bpf_tests
+Command: "/home/delin/.local/share/gsb-workbench/pointwise-202611/formal-infrastructure-20261203/uid-47245/workspace-2/build/seccomp_bpf_tests"
+Directory: /home/delin/.local/share/gsb-workbench/pointwise-202611/formal-infrastructure-20261203/uid-47245/workspace-2/build
+"seccomp_bpf_tests" start time: Dec 03 03:04 CST
+Output:
+----------------------------------------------------------
+[group] verifier/malformed
+[group] verifier/wellformed
+[group] evaluator
+[group] merge/precedence
+[group] stack
+
+103 checks, 0 failures
+<end of output>
+Test time =   0.00 sec
+----------------------------------------------------------
+Test Passed.
+"seccomp_bpf_tests" end time: Dec 03 03:04 CST
+"seccomp_bpf_tests" time elapsed: 00:00:00
+----------------------------------------------------------
+
+End testing: Dec 03 03:04 CST

@@ -1,0 +1,1 @@
+/usr/bin/c++ -O3 -DNDEBUG -Wl,--dependency-file=CMakeFiles/seccomp_bpf_tests.dir/link.d CMakeFiles/seccomp_bpf_tests.dir/tests/test_seccomp_bpf.cpp.o -o seccomp_bpf_tests  libseccomp_bpf.a

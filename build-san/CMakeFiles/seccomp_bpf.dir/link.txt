@@ -1,0 +1,2 @@
+/usr/bin/ar qc libseccomp_bpf.a CMakeFiles/seccomp_bpf.dir/src/seccomp_bpf.cpp.o
+/usr/bin/ranlib libseccomp_bpf.a
