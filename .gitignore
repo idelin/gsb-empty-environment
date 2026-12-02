@@ -1,0 +1,11 @@
+build/
+build-*/
+cmake-build-*/
+*.o
+*.a
+*.obj
+*.exe
+dlms_tests
+*.dat
+!tests/**/*.dat
+.DS_Store
