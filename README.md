@@ -1,0 +1,9 @@
+企业远程接入 VPN 与无线 RADIUS 认证代理在兼容历史内网终端的 RFC 2759 MS-CHAPv2 认证时，如果服务端仅校对 24 字节 `NT-Response` 而疏于验证 `ChallengeHash` 绑定、放任客户端重放相同的 `PeerChallenge` 或跳过向客户端回传并校验 42 字节 `AuthenticatorResponse`（`S=<40位大写十六进制>`），攻击者即可利用离线截获的响应重放会话，或在伪造接入点场景下欺骗客户端跳过双向认证。请为该 Go 认证代理实现一个可导入的零外部依赖 Go 包（仅依赖 Go 标准库并自实现 RFC 2759 所需的 MD4 与 DES-ECB 56->64 位奇偶扩展原语），完整实现 MS-CHAPv2 双向质询-响应核验与抗重放状态机。
+
+必须严格遵守的协议细节与安全不变量：
+1. **自包含 RFC 2759 核心原语与精确编码**：严格按 RFC 2759 §8 实现 `NtPasswordHash`（密码按 UTF-16LE 编码后做 MD4，仅限内部规范计算与测试向量校验）、`NtPasswordHashHash`（二次 MD4）、`ChallengeHash`（`SHA-1(PeerChallenge[16] || AuthenticatorChallenge[16] || UserName)` 取前 8 字节）以及 `ChallengeResponse`（21 字节零填充哈希拆分为 3 组 7 字节，每组扩展为 8 字节含奇偶校验位 DES 密钥分别加密 8 字节 `ChallengeHash`，拼接为 24 字节 `NT-Response`）。
+2. **`UserName` 规范化与域前缀剥离一致性**：按 RFC 2759 §8.2 与实战兼容规则，明确区分原始 `Name` 字段与参与 `ChallengeHash` 的用户名（处理 `DOMAIN\user` 格式剥离域前缀与禁止空用户名、含 NUL 字节或超长用户名）；若响应包中 `Flags` 非零或 49 字节 `Response` 结构体中 `Reserved` 8 字节全零约束被破坏，直接拒收。
+3. **双向认证 `AuthenticatorResponse` 强校验**：服务端校验 `NT-Response` 通过后，必须严格按 RFC 2759 §8.7 计算 `Magic1`（`Magic server to client signing constant`）与 `Magic2`（`Pad to make it do more than one iteration`）两轮 SHA-1 摘要并生成 `S=` 后接 40 位大写十六进制字符的 `AuthenticatorResponse`；客户端侧验签函数必须以常量时间比对 `S=` 响应（拒绝小写混用、长度偏差或缺失 `S=` 前缀），确保双向身份绑定。
+4. **质询生命周期与抗重放状态机**：`SessionStore` 将每次签发的 16 字节 `AuthenticatorChallenge` 与唯一 `Ident`、过期时间及单次消费标志绑定；同一 `AuthenticatorChallenge` 一经收到响应（无论成功与否）立即标记已消费，禁止重复验证；同时在滑动时间窗内拒绝客户端提交全零 `PeerChallenge` 或跨会话复用同一 `(UserName, PeerChallenge)` 组合，防止重放与低熵碰撞攻击。
+
+导出 `Authenticator`、`PeerVerifier`、`ChallengePacket`、`ResponsePacket` 及 `VerifyOutcome`，提供零外部依赖 `go test` 测试套件，必须包含 RFC 2759 附录官方测试向量（校验 `ChallengeHash`、`NT-Response` 与 `AuthenticatorResponse` 逐字节一致）、域前缀用户名解析、重放已消费 `AuthenticatorChallenge` 拦截、全零或重复 `PeerChallenge` 阻断、篡改 `AuthenticatorResponse` 大小写或单比特拒绝以及 `Flags`/`Reserved` 异常检测。
