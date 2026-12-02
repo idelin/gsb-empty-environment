@@ -1,0 +1,6 @@
+/build/
+/build-*/
+/build-make/
+*.o
+*.a
+/lmp_tests
