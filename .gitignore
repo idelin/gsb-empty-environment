@@ -1,0 +1,9 @@
+/build/
+/build-*/
+*.o
+*.obj
+trill_tests
+trill_check
+*.dSYM/
+.clangd/
+compile_commands.json
