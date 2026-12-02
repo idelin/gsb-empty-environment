@@ -1,0 +1,8 @@
+build/
+cmake-build-*/
+*.o
+*.a
+*.dSYM/
+test_chained_fixups
+macho_chain_audit
+scratch_probe/
