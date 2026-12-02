@@ -1,9 +1,86 @@
-物联网固件安全网关与容器镜像准入服务在挂载或解包外部 SquashFS v4.0 只读文件系统镜像前，经常遭遇针对只读压缩镜像的底层结构攻击：攻击者可在 Superblock 中伪造表偏移使 `inode_table_start`、`directory_table_start` 与 `fragment_table_start` 相互重叠以隐藏恶意文件，或在多个文件的 `block_list` 中指向同一压缩块制造百倍解压膨胀炸弹（Block Sharing Bomb），亦或在 `Basic/Extended Symlink` 与目录项名称中植入 `../`、NUL 字节或绝对路径逃逸目标提取根目录。请为该 C++17 固件准入宿主实现一套可嵌入的纯标准库 SquashFS v4.0 静态结构与安全异常检测库（不依赖外部解压库，对未压缩块与受限 RLE/原始块做直接解析，对压缩块执行元数据与膨胀比预算核查并支持注入解压回调）。
+# SquashFS v4.0 静态安全准入库
 
-核心格式规范与安全不变量：
-1. **Superblock（96 字节，小端序）严格核验**：校验魔数 `0x73717368`（`hsqs`）、版本 `s_major=4` / `s_minor=0`、`block_size` 必须为 4096 到 1048576 之间的 2 的幂且与 `block_log`（`12..20`）严格一致、`bytes_used` 不得超过镜像总长度、各元数据表起始偏移（`id_table_start`、`xattr_id_table_start`、`inode_table_start`、`directory_table_start`、`fragment_table_start`、`export_table_start`）除允许为 `0xFFFFFFFFFFFFFFFF`（表不存在）外必须单调有序且互不重叠、严格落在 `[96, bytes_used]` 区间内。
-2. **Metadata Block（2 字节头 + 最多 8192 字节）与压缩膨胀比预算**：解析指向 `inode_table` 与 `directory_table` 的元数据块引用（高 32 位为块偏移、低 16 位为块内偏移 `< 8192`），识别第 15 位（`0x8000`）未压缩标志；校验每个元数据块在表范围内不越界且块长不为 0。对普通文件 Inode（Type 1/8）的 `blocks_start` 与 `block_sizes[]` 以及 `fragment_block_index`/`block_offset`，追踪全局物理数据区间占用情况，检测跨文件共享同一物理数据块引发的逻辑总解压大小超过设定膨胀上限（如总逻辑字节 / 物理镜像大小 > 策略阈值）或 `fragment_block_index` 越界、碎片偏移超出 `block_size` 的畸形构造。
-3. **目录树遍历、Inode 环路与路径穿越阻断**：从 `root_inode_ref` 开始按目录表 Header（`count + 1` 条目、同一 Header 内共享 `start_block` 与 `inode_number` 基准）递归遍历整棵文件系统树，严格校验每个目录项名称长度 `name_size + 1` 不越界、不含 `/`、`\0`、`.`、`..`，同目录内不存在重名项；维护已访问目录 Inode 集合以阻断目录硬链接/引用环路与超深嵌套。
-4. **符号链接逃逸与设备节点越权检测**：针对 `Basic Symlink`（Type 3）与 `Extended Symlink`（Type 10），解析 `target_path` 并在虚拟根目录语义下模拟规范化路径，凡指向绝对路径（以 `/` 开头）或相对路径回溯突破镜像根目录的符号链接立即标记为 `SymlinkEscape`；针对 `Character/Block Device`（Type 4/5/11/12）与含 `SUID`/`SGID` 权限位（`04000`/`02000`）的 Inode 按策略输出高危权限告警。
+面向物联网固件网关、容器镜像准入与解包前置检查的 C++17 库。实现只做静态结构遍历，不依赖 zlib、xz、zstd 等外部解压库，不把镜像内容写入磁盘。
 
-导出 `SquashFsInspector`、`InspectionPolicy`、`SquashFsFinding` 与 `InspectionSummary`，附带 CMake 构建配置及零外部依赖单元测试，通过代码合成合法未压缩 SquashFS v4.0 镜像及表偏移重叠、跨文件块共享膨胀炸弹、`block_size`/`block_log` 不一致、目录环路、含 `../` 目录项、逃逸根目录的符号链接与 `fragment` 越界等对抗测试镜像。
+## 能力范围
+
+- 严格校验 96 字节小端 Superblock：魔数、4.0 版本、4 KiB 到 1 MiB 的 2 的幂块大小、`block_log` 一致性、`bytes_used`、表起始偏移范围/顺序/重叠。
+- 解析未压缩 Metadata Block；压缩 Metadata Block 必须通过注入回调解压，否则失败闭合，并执行单块及聚合膨胀比预算。
+- 解析 Basic/Extended Directory、Regular、Symlink、Device、FIFO、Socket Inode，支持跨 Metadata Block 的 Inode 与目录流。
+- 从 `root_inode` 遍历整棵树，检测目录 Inode 环路、过深嵌套、重名项、`/`、NUL、`.`、`..` 名称，以及路径长度/资源上限。
+- 在虚拟根目录语义下规范化 Basic/Extended Symlink 目标，阻断绝对目标和越过根目录的 `..`。
+- 对设备节点与 SUID/SGID 权限输出策略化告警。
+- 追踪普通文件 `blocks_start`、`block_sizes[]` 的物理区间，检测越界、同 Inode 重叠、跨 Inode 块共享，以及 `total logical / image size` 膨胀炸弹。
+- 校验 `fragment_block_index`、`fragment_offset` 及尾部长度不超过 `block_size`。
+
+## 快速使用
+
+```cpp
+#include "squashfs_inspector.hpp"
+
+squashfs::InspectionPolicy policy;
+policy.max_expansion_ratio = 64.0;
+policy.treat_warnings_as_errors = true;
+
+squashfs::SquashFsInspector inspector(policy);
+
+// 可选：为 gzip/xz/zstd 等压缩元数据注入宿主已有解码器。
+inspector.setDecompressionCallback(
+    [](std::uint16_t compression,
+       const std::uint8_t* input,
+       std::size_t inputSize,
+       std::size_t maxOutput,
+       std::vector<std::uint8_t>& output) {
+        return hostDecode(compression, input, inputSize, maxOutput, output);
+    });
+
+std::vector<std::uint8_t> image = readFirmwareImage();
+squashfs::InspectionSummary result = inspector.inspect(image);
+
+if (!result.admitted) {
+    for (const squashfs::SquashFsFinding& finding : result.findings) {
+        report(squashfs::toString(finding.severity),
+               squashfs::toString(finding.code),
+               finding.path,
+               finding.message);
+    }
+}
+```
+
+也可以使用 `inspect(const uint8_t*, size_t)` 或 `inspectFile(path)`。`inspectFile` 只使用标准库文件流。
+
+## 结果语义
+
+- `InspectionSummary::superblock_valid`：Superblock 与表布局通过严格检查。
+- `InspectionSummary::tree_valid`：根目录递归遍历完整结束。
+- `InspectionSummary::ok`：没有任何 `Error` 或 `Critical` finding。
+- `InspectionSummary::admitted`：在 `ok` 基础上应用 `treat_warnings_as_errors` 策略。
+- `findings`：包含 `FindingCode`、`Severity`、文件系统内路径、镜像偏移与说明。
+
+关键代码包括 `TableOverlap`、`TablesNotOrdered`、`MetadataOutOfRange`、`MetadataExpansionLimit`、`DirectoryLoop`、`PathTraversal`、`SymlinkEscape`、`SharedDataBlock`、`BlockSharingBomb`、`FragmentOutOfRange`、`FragmentOffsetOutOfRange`、`ExpansionRatioExceeded`、`DeviceNode` 与 `PrivilegedMode`。
+
+## 构建与测试
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+```
+
+测试不依赖外部镜像或解压库。`tests/test_squashfs_inspector.cpp` 在内存中合成合法未压缩 SquashFS v4.0 镜像及以下对抗样本：
+
+- 表偏移重叠
+- 跨文件共享物理块的膨胀炸弹
+- `block_size` / `block_log` 不一致
+- 目录引用环路
+- 含 `/`、NUL 或 `..` 的目录项
+- 绝对路径与越过根目录的相对符号链接
+- 碎片索引/偏移越界
+- 压缩元数据回调、回调缺失与元数据膨胀超预算
+- 设备节点与 SUID 位告警
+
+## 实现边界
+
+- 库不内置 gzip/xz/lzo/lz4/zstd 解码器。未压缩块直接解析；压缩元数据块在无回调时产生 `UnsupportedCompression` 并拒绝准入。
+- 默认不主动解压普通文件数据块，只依据 Inode 声明和物理块区间做静态预算。需要逐块验证时可启用 `verify_compressed_data` 并提供回调。
+- 设备节点和 SUID/SGID 默认是 `Warning`，通过策略可升级为拒绝。
