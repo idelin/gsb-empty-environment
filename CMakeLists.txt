@@ -1,3 +1,23 @@
 cmake_minimum_required(VERSION 3.16)
 project(ps_9ddc05e9da CXX)
 set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+add_library(gre_tunnel INTERFACE)
+target_include_directories(gre_tunnel INTERFACE
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
+target_compile_features(gre_tunnel INTERFACE cxx_std_17)
+
+option(GRE_BUILD_TESTS "Build GRE library tests" ON)
+if(GRE_BUILD_TESTS)
+    enable_testing()
+    add_executable(gre_tests tests/test_gre.cpp)
+    target_link_libraries(gre_tests PRIVATE gre_tunnel)
+    if(MSVC)
+        target_compile_options(gre_tests PRIVATE /W4 /WX)
+    else()
+        target_compile_options(gre_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    endif()
+    add_test(NAME gre_tests COMMAND gre_tests)
+endif()
