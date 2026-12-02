@@ -1,0 +1,6 @@
+/build/
+/build-asan/
+/build-tsan/
+/build-release/
+*.o
+*.a
