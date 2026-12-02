@@ -1,0 +1,6 @@
+build/
+build-*/
+*.o
+*.a
+qcow2_security_test_image.qcow2
+.DS_Store
