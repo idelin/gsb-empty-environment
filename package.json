@@ -1,0 +1,8 @@
+{
+  "name": "ps-c2664d4bbf",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --experimental-strip-types --test"
+  }
+}
