@@ -1,0 +1,9 @@
+云平台虚拟化控制面在接收租户上传的 QEMU QCOW2（v2/v3）虚拟磁盘镜像并交给宿主机 `qemu-img` 或块设备驱动前，面临高危宿主机逃逸与拒绝服务风险：攻击者可在 QCOW2 头部写入指向宿主机敏感文件的 `backing_file`（如 `/etc/shadow` 或含 `../` 相对穿越路径）、构造 L1/L2 两级簇映射表自引用或指向元数据区域诱发写时覆盖、让多个虚拟簇映射到同一物理宿主簇同时伪造 `refcount=1` 制造静默数据污染，或利用畸形压缩簇描述符与扩展头长度整数溢出击穿解析器。请为该 C++17 云镜像准入服务实现一套可嵌入的纯标准库 QCOW2（v2/v3）二进制结构安全检测库，零外部依赖。
+
+必须实现的结构解析与攻击检测规则：
+1. **QCOW2 Header（大端序，v2 72 字节 / v3 >= 104 字节）强约束校验**：校验魔数 `QFI\xfb`（`0x514649fb`）、版本仅限 `2` 或 `3`、`cluster_bits` 必须在 `[9, 21]`（簇大小 512B..2MB）、`crypt_method` 合法值、`refcount_order`（v3 中 `<= 6`，v2 固定 4 即 16-bit refcount）、`header_length`（v3 须 `>= 104` 且 8 字节对齐且不越出首个簇）；校验未知的 `incompatible_features` 比特位必须拒绝；校验 `backing_file_offset` 与 `backing_file_size` 不越界且只要存在非空 `backing_file`（或含绝对路径、`..`、NUL、`protocol:` 如 `nbd:`/`http:`/`file:`），立即报 `DangerousBackingFile` 阻断宿主机文件读取攻击。
+2. **Header Extensions 安全边界检查**：遍历紧随主头之后的 TLV 扩展区（4 字节 Type + 4 字节 Length + 8 字节对齐数据，直至 Type `0x00000000` 结束标记），检测扩展长度溢位、越过首簇或 `l1_table_offset` 边界、缺失结束标记以及存在未知或高危 `Backing File Format` 扩展。
+3. **L1 / L2 两级映射表越界、元数据重叠与压缩簇边界检测**：核对 `l1_size` 至少覆盖 `virtual_size` 所需 L1 条目数且 `l1_table_offset` 按簇对齐且不落在簇 0（Header）；逐项解析 64 位 L1 条目（掩码 `0x00fffffffffffe00` 取 L2 表偏移，校验保留位为 0 与簇对齐），阻止两个 L1 条目指向同一 L2 表或指向 Header/L1/Refcount 表区间；逐项解析 L2 条目：对标准簇（bit 62 = 0）校验宿主簇偏移对齐且不与元数据区重叠，对压缩簇（bit 62 = 1）按 `cluster_bits` 精确拆解偏移与额外扇区数，校验压缩范围不越出镜像文件边界。
+4. **Refcount Table / Block 一致性交叉审计**：按 `refcount_table_offset`、`refcount_table_clusters` 与 `refcount_order` 解析全部物理簇的声明引用计数，并与本次扫描计算出的真实引用计数（Header + L1 + L2 + Refcount Table/Blocks + 数据簇）逐簇比对；凡真实被引用但声明 `refcount == 0`（写时覆盖漏洞根因）、真实多处共享但声明 `refcount == 1`、或 `refcount` 表条目越界/自指重叠，均须精确输出簇索引与差异详情。
+
+导出 `Qcow2Inspector`、`Qcow2Policy`、`Qcow2Finding` 与 `Qcow2Report`，附带 CMake 构建脚本与零外部依赖单元测试，通过代码合成合法 QCOW2 v2/v3 镜像以及含 `/etc/passwd` `backing_file`、L1 指向 Header 元数据区、多虚拟簇共享数据簇但 `refcount=1`、声明 `refcount=0` 的活跃 L2 表、非法 `cluster_bits`、压缩簇越界与 Header Extension 溢位等对抗测试镜像。
