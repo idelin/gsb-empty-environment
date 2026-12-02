@@ -1,1 +1,83 @@
-高可用边界网关集群通过 VRRP v3（RFC 9568）在多台物理路由器间漂移虚拟网关 IP（VRID 1..255），但在厘秒级通告间隔（Maximum Advertisement Interval）、非抢占模式（Preempt_Mode=false）、IP 地址拥有者（Priority=255）及 Priority=0 主动优雅退位交错时，若 Skew_Time 与 Master_Down_Interval 换算出错，就会引发双主 ARP/ND 冲突或秒级断流。请为边界网关控制面实现可导入的 Go VRRP v3 状态机与报文编解码包（仅用标准库）。包需按 RFC 9568 编解码 IPv4/IPv6 VRRPv3 报文（含 IPv6 伪首部校验和、12 位厘秒级通告间隔与多虚拟 IP 列表），完整实现 Initialize、Backup、Master 三态机：精确依据对端报文中的 Master_Adver_Interval 动态重算 `Skew_Time` 与 `Master_Down_Interval`、执行优先级与主 IP 地址破平竞选、正确区分 `Accept_Mode` 与 IP 地址拥有者（Priority=255 强制抢占且不受 Preempt_Mode 限制），以及收到 Priority=0 通告时立即按 Skew_Time 快速接管与多 VRID 实例并行隔离。通过双主抢占、非抢占隔离、优雅退位接管与 IPv6 伪首部校验和向量测试验证毫秒级无冲突切换。
+# VRRPv3 control-plane package
+
+Standard-library-only Go implementation of VRRPv3 (RFC 9568) for IPv4 and IPv6
+virtual gateways.  The package provides both the wire codec and the
+Initialize/Backup/Master state machine.
+
+## Wire codec
+
+```go
+src := net.ParseIP("2001:db8::1")
+dst := net.ParseIP("ff02::12")
+
+p, err := vrrp.NewAdvertisement(42, 150, 250*time.Millisecond,
+    net.ParseIP("2001:db8::2"),
+    net.ParseIP("2001:db8::3"),
+)
+raw, err := p.MarshalIPv6(src, dst)
+decoded, err := vrrp.ParseIPv6(raw, src, dst)
+```
+
+- The 12-bit Maximum Advertisement Interval is stored in centiseconds.
+- IPv4 checksums cover the VRRP message only.
+- IPv6 checksums include the RFC 8200 pseudo-header (Next Header 112).
+- Address lists are size checked and must contain a single address family.
+
+## State machine
+
+```go
+cfg := vrrp.Config{
+    VRID:                  42,
+    Priority:              150,
+    AdvertisementInterval: 250 * time.Millisecond,
+    PreemptMode:           true,
+    VirtualIPs:            []net.IP{net.ParseIP("192.0.2.10")},
+    PrimaryIP:             net.ParseIP("192.0.2.2"),
+}
+inst, err := vrrp.NewInstance(cfg)
+actions, err := inst.Start(time.Now())
+
+// Feed each received advertisement with its IP source address and wall clock.
+actions, err = inst.HandlePacket(packet, sourceIP, now)
+
+// Drive timers from the control-plane event loop.
+actions = inst.Tick(now)
+```
+
+Actions include `SendAdvertisement`, state transitions, and the packets to
+transmit.  `ActionTransitionToMaster` is the signal to atomically install the
+virtual addresses in the data plane and emit gratuitous ARP or unsolicited
+Neighbor Advertisements.  `ActionTransitionToBackup` is the signal to remove
+them.
+
+Timer behavior follows RFC 9568 exactly, in whole centiseconds:
+
+```text
+Skew_Time            = ((256 - Priority) * Master_Adver_Interval) / 256
+Master_Down_Interval = (3 * Master_Adver_Interval) + Skew_Time
+```
+
+`Master_Adver_Interval` is learned from the latest advertisement.  A
+priority-zero advertisement arms the Backup timer with `Skew_Time` instead of
+`Master_Down_Interval`, providing graceful retirement.
+
+Other semantics:
+
+- Priority 255 is the IP address owner: it starts as Master, always preempts
+  regardless of `PreemptMode`, and accepts its virtual addresses even when
+  `AcceptMode` is false.
+- `AcceptMode` only controls data-plane acceptance for a non-owner Master; it
+  never influences election.
+- Equal priorities are broken by the higher primary IP address (the IPv4 source
+  address or IPv6 link-local source address).
+- `Cluster` dispatches by VRID, keeping independent virtual routers isolated.
+
+## Tests
+
+```sh
+go test ./...
+```
+
+The suite covers IPv4/IPv6 round trips, the IPv6 pseudo-header checksum vector,
+dual-Master tie-breaking, non-preemptive isolation, graceful priority-zero
+takeover, and multi-VRID dispatch.
