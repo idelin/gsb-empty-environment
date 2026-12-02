@@ -1,9 +1,137 @@
-终端安全引擎与虚拟光驱挂载网关在接纳外部 `.udf` / `.iso`（ECMA-167 / ISO 13346 Universal Disk Format）镜像时，因 UDF 拥有复杂的分区映射（Type 1 物理分区、Type 2 Virtual/Sparable/Metadata 分区）、三级分配描述符（Short/Long/Extended AD）及独立 Tag CRC 校验，攻击者常通过构造重叠的分区映射区间、指向自身的 `Allocation Extent Descriptor`（Tag 258）闭环、篡改描述符 Tag 校验和或畸形 `Extended Attribute Header Descriptor`（Tag 262）来触发内核驱动内存越界或隐藏恶意载荷。请为该 C++17 镜像安全检测宿主实现一套可嵌入的纯标准库 UDF（ECMA-167）结构核验与攻击检测库，零外部依赖。
+# UDF Security Inspector
 
-必须实现的核心解析与异常检测规则：
-1. **Descriptor Tag（16 字节）双校验和与位置自校验**：按 ECMA-167 3/7.2 校验每个 UDF 描述符头：先核对 `TagChecksum`（前 16 字节除第 4 字节外的无符号字节和 mod 256），再按 ITU-T CRC-16（多项式 `0x1021`，初始值 `0`）核对 `DescriptorCRC` 覆盖后续 `DescriptorCRCLength` 字节（不得超出扇区剩余空间），同时校验 `TagLocation` 字段必须等于当前逻辑块号，防止描述符错位拼接或重放。
-2. **锚点、卷描述符序列与分区映射重叠检测**：在标准锚点扇区（256 或 `N-256`/`N-1`）定位 `Anchor Volume Descriptor Pointer`（AVDP，Tag 2），读取 Main/Reserve VDS 区间内的 `Primary Volume Descriptor`（Tag 1）、`Logical Volume Descriptor`（Tag 6）与 `Partition Descriptor`（Tag 5）；校验逻辑块大小（须为 512..4096 的 2 的幂）、验证多个物理/虚拟/Sparable 分区映射的物理扇区范围不得相互重叠或越出镜像边界，并检查 Sparing Table 重映射项是否形成环路或指向非法扇区。
-3. **File Entry（Tag 261 / Extended Tag 266）与 Allocation Descriptor 环路/越界检测**：解析 `ICB Tag`（Strategy Type 4、File Type 区分目录/普通文件/符号链接与 Flags 低 3 位区分 Short AD 8B / Long AD 16B / Extended AD 20B / Inline 数据）；当 AD 的高 2 位指示“下一分配扩展描述符（Extent Type = 3）”时，追踪已访问的 `Allocation Extent Descriptor`（Tag 258）位置集合，阻断链式环路、超深嵌套及总分配长度超过 `InformationLength` 上限或跨文件物理块重叠。
-4. **目录项（FID，Tag 257）路径穿越与扩展属性（EA，Tag 262）越界检测**：解析 `File Identifier Descriptor` 时校验 `LengthOfImplementationUse` 与 `LengthOfFileIdentifier` 之和及 4 字节对齐填充不越界，验证 OSTA CS0 压缩 Unicode（首字节 `0x08` 8-bit 或 `0x10` 16-bit BE）解码后的文件名不含 `/`、`\0`、`..` 且不触发目录环路；解析内联或外联 `Extended Attribute Header Descriptor`（Tag 262）时校验 `ImplementationAttributesLocation` 与 `ApplicationAttributesLocation` 单调不越界、每条 EA 记录长度非零且不溢出 `LengthOfExtendedAttributes`。
+A dependency-free C++17 library for structural validation and attack detection of
+ECMA-167 / ISO 13346 Universal Disk Format images (`.udf` and `.iso`).
 
-库需导出 `UdfInspector`、`UdfFinding`、`UdfPolicy` 与 `UdfReport`，配套 CMake 构建配置与零外部依赖单元测试，通过代码合成合法最小 UDF 镜像及 Tag CRC 篡改、`TagLocation` 错位、分区范围重叠、AD 扩展链闭环、CS0 畸形文件名路径穿越、EA 偏移越界和跨文件块重叠等对抗样本。
+The library is designed for terminal security engines and virtual optical-drive
+gateways. It parses only bounded, validated structures and reports malformed or
+hostile metadata instead of trusting attacker-controlled offsets.
+
+## Build and Test
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
+ctest --test-dir build --output-on-failure
+```
+
+The test executable synthesizes a complete minimal UDF image in memory and then
+constructs adversarial variants. No external test framework or third-party
+dependency is required.
+
+Command-line inspection:
+
+```sh
+./build/udf_inspect path/to/image.udf
+```
+
+The CLI prints a textual report and exits with status `0` when no High/Critical
+finding is present, `1` when an attack or structural violation is found, and
+`2` for usage/read failures.
+
+## Embedding API
+
+```cpp
+#include "udf_inspector/udf_inspector.hpp"
+
+UdfPolicy policy;
+policy.maxAdChainDepth = 32;
+policy.maxDirectoryDepth = 64;
+
+UdfInspector inspector(policy);
+UdfReport report = inspector.inspectFile("sample.udf");
+
+if (!report.accepted()) {
+    for (const UdfFinding& finding : report.findings) {
+        // finding.severity, finding.code, finding.codeName,
+        // finding.message, finding.block, finding.offset
+    }
+}
+
+// In-memory images are also supported:
+UdfReport memoryReport = inspector.inspect(image.data(), image.size());
+```
+
+The exported public types are `UdfInspector`, `UdfReport`, `UdfFinding`, and
+`UdfPolicy` (also available in `namespace udfinspect` with the `Udf` prefix).
+
+## Implemented Checks
+
+- **Descriptor Tag integrity**
+  - ECMA-167 3/7.2 `TagChecksum`: unsigned byte sum of the 15 tag bytes
+    excluding byte 4, modulo 256.
+  - ITU-T CRC-16 with polynomial `0x1021` and initial value `0` over the
+    `DescriptorCRCLength` payload bytes.
+  - CRC range is checked against the containing logical sector.
+  - `TagLocation` is compared with the current logical block.
+
+- **Anchor, VDS, and partitions**
+  - Searches anchor candidates at logical sectors `256`, `N-256`, and `N-1`
+    across supported block sizes `512`, `1024`, `2048`, and `4096`.
+  - Parses Anchor Volume Descriptor Pointer (Tag 2), Main/Reserve VDS extents,
+    Primary Volume Descriptor (Tag 1), Partition Descriptor (Tag 5), and Logical
+    Volume Descriptor (Tag 6).
+  - Validates `LogicalBlockSize` as a power of two in `[512, 4096]`.
+  - Parses Type 1 and Type 2 partition maps, including Virtual, Sparable, and
+    Metadata identifier regions.
+  - Detects partition ranges outside the image and pairwise physical-range
+    overlap.
+  - Parses Sparing Tables referenced by Sparable Partition Maps and checks
+    remap targets, original addresses, and remap cycles.
+
+- **File entries and allocation chains**
+  - Parses File Entry (Tag 261) and Extended File Entry (Tag 266) ICB tags.
+  - Checks strategy type 4/4096 context, file types for directories, regular
+    files, and symbolic links, and ICB flag AD types: Short AD (8 bytes),
+    Long AD (16 bytes), Extended AD (20 bytes), and inline ICB data.
+  - Interprets the top two bits of each extent length as extent type.
+  - Follows Extent Type 3 continuation ADs to Allocation Extent Descriptors
+    (Tag 258), tracks visited AED blocks, and blocks self-loops, cycles, and
+    excessive chain depth.
+  - Validates AD lengths and resolved partition/block ranges.
+  - Aggregates allocation lengths against `InformationLength` and detects
+    physical byte/block ranges claimed by multiple file entries.
+
+- **Directory entries and extended attributes**
+  - Parses File Identifier Descriptors (Tag 257), including
+    `LengthOfImplementationUse`, `LengthOfFileIdentifier`, and 4-byte alignment.
+  - Decodes OSTA CS0 compressed Unicode (`0x08` 8-bit and `0x10` UTF-16BE).
+  - Rejects NUL bytes, `/` separators, and `..` traversal names.
+  - Builds the directory target graph and detects directory cycles and excessive
+    nesting.
+  - Parses inline and block-aligned External Attribute Header Descriptors
+    (Tag 262).
+  - Validates Implementation/Application attribute locations as monotonic and
+    within `LengthOfExtendedAttributes`.
+  - Walks Generic Attribute records and rejects zero-length records and records
+    that overflow the EA area.
+
+## Synthetic Coverage
+
+`tests/udf_inspector_test.cpp` synthesizes a valid minimal UDF image containing:
+
+- dual anchor copies and Main/Reserve VDS copies;
+- two non-overlapping physical/Sparable partitions;
+- a valid Sparing Table;
+- a directory tree with FID records;
+- regular, symbolic-link, Short/Long/Extended AD, and Extended File Entry cases;
+- a valid inline Tag 262 EA sequence.
+
+The same builder produces adversarial samples for:
+
+- Tag Checksum corruption;
+- Descriptor CRC corruption;
+- `TagLocation` displacement with a recomputed tag checksum;
+- overlapping partition ranges;
+- Sparing remap cycles;
+- Tag 258 self-referential AD chains and over-deep chains;
+- CS0 8-bit and UTF-16BE `../evil` names;
+- EA location offset overflow;
+- zero-length EA records;
+- cross-file physical block overlap.
+
+## Safety Notes
+
+All parser offsets and lengths are bounds-checked before reads. The library does
+not mount filesystems, execute image content, allocate attacker-sized buffers
+from descriptor lengths, or use dynamic loading.
