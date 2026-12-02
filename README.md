@@ -1,3 +1,74 @@
-电网调度主站与变电站远动终端（RTU）之间通过 IEC 60870-5-104 协议在广域网传输遥测、遥信与断路器遥控指令。由于标准 104 帧缺少内置密码保护，工业协议安全网关必须在应用层深度审计 APCI 传输控制与 ASDU 载荷：一旦攻击者在 TCP 流中伪造跳跃或倒退的 15 位发送/接收序号、利用可变结构限定词（VSQ）构造超出 APDU 长度的连续或离散信息对象，或绕过 Select-Before-Operate（选择-确认-执行）两阶段状态机直接下发遥控执行帧，恶意报文便可能触发变电站误分合闸或解析器越界读。
+# IEC 60870-5-104 安全核验库
 
-请为电力监控安全网关宿主开发可嵌入、零外部依赖的 C++17 核验库，离线解码并仲裁双向 IEC 60870-5-104 APDU 字节流。解码层须严格校验起始字节 `0x68`、1 字节 APDU 长度（合法区间 4 至 253 且与实际缓冲完全一致）以及 4 字节控制域低两位格式标志：准确区分 I 帧（bit 0 为 0，提取小端 15 位 `N(S)` 与 `N(R)` 并拒绝奇数保留位错误）、S 帧（`0x01`，前两字节固定 `0x01 0x00`）与 U 帧（`0x03`，仅允许 `STARTDT`/`STOPDT`/`TESTFR` 单个有效激活或确认位，禁止多控制位同时置位及携带多余 ASDU）。对 I 帧携带的 ASDU，须按小端序解析 Type ID、VSQ（最高位 `SQ` 区分顺序与离散信息对象、低 7 位对象个数 `N` 不得为 0）、2 字节 Cause of Transmission（含 `T`/`P/N` 标志与 6 位 COT 及 Originator Address）与 2 字节 Common Address（COA），针对常见监视与控制类型（如 `M_SP_NA_1`、`M_ME_NC_1`、`C_SC_NA_1`、`C_DC_NA_1` 及带 `CP56Time2a` 时标类型）精确计算每个信息对象（3 字节小端 IOA 加固定载荷）总字节数，拦截截断、尾随垃圾字节、保留 Type ID 及非法 `CP56Time2a` 时间字段。有状态会话仲裁引擎须按 `(ClientID, COA)` 维护滑动窗口参数 `k` 与 `w`：在收到 `STARTDT_CON` 前拒绝任何 I 帧，严格核对 `N(S)` 模 32768 连续递增且未确认帧数不超 `k`，阻断序号回退重放与伪造超前 `N(R)` 确认；同时强制校验单点/双点遥控（`C_SC_NA_1`/`C_DC_NA_1`）的 Select-Before-Operate 状态机，要求 `S/E=1` 选择帧经站端 `ACTCON` 确认后、在配置时窗内且 `(COA, IOA, QOC)` 完全一致时才允许 `S/E=0` 执行帧通过，拦截直接执行、参数篡改与超时重放。交付纯 C++17 标准库头文件、源码、CMake 配置与单元测试，覆盖合法 I/S/U 帧流转与 SBO 遥控、15 位序号重放与 `k` 窗口越界、VSQ 对象越界截断、多位置位畸形 U 帧及绕过选择直接执行拦截。
+面向电力监控安全网关的离线 APDU 深度审计库。库无第三方依赖，仅使用 C++17 标准库；可直接静态链接到网关宿主进程。
+
+## 能力范围
+
+- 严格校验 APCI：起始字节 `0x68`、1 字节长度 `4..253`、缓冲区长度完全一致。
+- 解析 I/S/U 帧；I 帧提取 15 位小端 `N(S)/N(R)`，S 帧校验固定 `01 00`，U 帧只允许单个 `STARTDT`/`STOPDT`/`TESTFR` 激活或确认位。
+- 校验 ASDU：Type ID、VSQ（`SQ` 与 `N`）、COT（T、P/N、6 位原因值、Originator Address）、COA。
+- 按固定对象布局消费 3 字节小端 IOA 和载荷；支持离散与顺序信息对象；拒绝截断、尾随数据、保留/未知 Type ID。
+- 对 `CP56Time2a` 检查毫秒、分钟、小时、日、月、年及 IV/保留位。
+- 按 `(ClientID, COA)` 隔离有状态仲裁；`STARTDT_CON` 前拒绝 I 帧。
+- 校验 `N(S)` 模 32768 连续递增、`k` 发送窗口、`w` 接收确认窗口与累计 `N(R)`，阻断重放、乱序与超前确认。
+- 对 `C_SC_NA_1`、`C_DC_NA_1`、`C_SC_TA_1`、`C_DC_TA_1` 强制 Select-Before-Operate：
+  - 选择帧必须为 `COT=ACTIVATION(6)` 且命令字节 bit7 的 `S/E=1`；
+  - 站端 I 帧 `COT=ACTCON(7)` 且 P/N 为正后，记录进入已确认状态；
+  - 执行帧必须在 `sboTimeout` 内，且 Type/COA/IOA/QOC（低 7 位）与选择完全一致；
+  - 执行成功即消费选择记录，直接执行、提前执行、参数篡改、超时与重放均被拒绝。
+
+已支持的常见 Type ID 包括 `M_SP_NA_1`、`M_DP_NA_1`、`M_ST_NA_1`、`M_BO_NA_1`、`M_ME_NA_1`、`M_ME_NB_1`、`M_ME_NC_1`、`M_IT_NA_1`、`M_ME_ND_1`、`30..37` 的 CP56 时标监视类型，以及 `45..51`、`58..64` 的控制类型和 `70`、`100..107` 的系统类型。未列入白名单的 Type ID 一律拒绝。
+
+## 构建与测试
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+```
+
+测试无需 GTest 或其他外部框架，覆盖合法 I/S/U 流转、双向确认、SBO 单点与双点遥控、15 位序号重放/跳跃、`k`/`w` 窗口越界、VSQ 越界截断、保留 Type ID、尾随字节、非法 CP56 时间、多控制位 U 帧与绕过选择直接执行等场景。
+
+## 快速使用
+
+```cpp
+#include "iec104/iec104.hpp"
+
+iec104::SessionArbiter session("client-42");
+
+iec104::Error decodeError;
+auto frame = iec104::decode(completeApdu, &decodeError);
+if (!frame) {
+    // decodeError.code / offset / message
+}
+
+auto result = session.process(*frame, iec104::Direction::MasterToStation);
+if (!result) {
+    // result.code / offset / message
+}
+```
+
+`decode` 要求传入一个完整 APDU（`2 + length` 字节），不会自行猜测或吞掉后续字节。TCP 重组由宿主完成；可使用 `SessionArbiter::inspect(apdu, direction, now)` 一步完成解码与仲裁。
+
+方向约定：
+
+- `MasterToStation`：主站到变电站 RTU，用于下行遥控与主站 I 帧。
+- `StationToMaster`：RTU 到主站，用于监视上送、S 帧与 `ACTCON`。
+
+时间参数使用 `std::chrono::steady_clock::time_point`，可在单元测试中注入固定时间。每个 TCP 客户端应创建一个独立 `SessionArbiter`；引擎内部按 COA 维护链路状态。实例不提供内部锁，宿主需保证同一实例不被并发调用。
+
+## 会话参数
+
+```cpp
+iec104::SessionConfig config;
+config.k = 12;                                       // 最大未确认发送帧数
+config.w = 8;                                        // 对端必须确认的接收窗口
+config.sboTimeout = std::chrono::milliseconds(5000); // 选择-确认后执行时窗
+iec104::SessionArbiter session("client-42", config);
+```
+
+`k`、`w` 必须位于 `1..32767`，负的 SBO 时窗会使构造函数抛出 `std::invalid_argument`。
+
+## 安全边界
+
+本库负责协议结构、序号窗口与遥控状态机校验，不提供报文加密、身份认证、密钥管理或 TCP 会话认证。生产部署仍需结合 TLS/专网隔离、设备白名单、审计日志与主备通道一致性判断。
