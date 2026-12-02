@@ -1,0 +1,7 @@
+企业广域网 DMVPN Hub 路由器依托 NHRP（Next Hop Resolution Protocol，RFC 2332）动态维护分支站点的公网 NBMA 地址与隧道内网 IP 映射。若 Hub 控制面未严格核验认证扩展与缓存项属主绑定，单个被攻陷的分支节点（Spoke）就能通过伪造 Registration Request 或 Purge Request 劫持其他分支的内网隧道路由，或在 Transit NHS 扩展链中制造转发环路。请为 DMVPN Hub 协议引擎开发一套可嵌入的 C++17 NHRP 安全核验库，零外部依赖，满足 `-std=c++17 -Wall -Wextra -Wconversion -Werror` 编译无告警。
+
+解码器严格解析 20 字节固定头（`ar$afn`、`ar$pro.type`、`ar$pro.snap`、`ar$hopcnt`、`ar$pktsz`、`ar$chksum` 16 位反码校验和、`ar$extoff`、`ar$op.version=1`、`ar$op.type` 覆盖 Resolution Req/Rep 1/2、Registration Req/Rep 3/4、Purge Req/Rep 5/6、Error Ind 7、`ar$shtl`/`ar$sstl` 地址长度字节），随后解析 Mandatory Part（源/目的 NBMA 地址与协议地址、Request ID、Flags 含 Router/Authoritative/Stable/Unique/NAT，以及若干携带 Holding Time、Prefix Length 与 Preference 的 CIE 条目）。当 `ar$extoff != 0` 时，须确认偏移严格位于 Mandatory Part 之后且不越出 `ar$pktsz`，遍历扩展 TLV 链直至遇到 `End-of-Extensions`（Type=0, Length=0）；缺少终止扩展、遇到未知扩展且强制位 C（Type 最高位 0x8000）为 1，或 `ar$hopcnt == 0` 均须拦截并返回对应 RFC 2332 Error Code。
+
+安全与缓存防护模块内置纯 C++17 HMAC-SHA256，针对 `Authentication Extension`（Type 7，支持多 Key ID 轮换）按清零校验和与认证数据区后的整包字节核验完整性，且强制要求所有 Registration 与 Purge 报文必须通过认证。缓存表以 `(协议地址/前缀, 租户域)` 为键记录注册者身份（认证密钥归属 Spoke ID 与源 NBMA 地址）及 `Unique` 标志：当活跃条目已存在且带有 `Unique` 标志时，严禁其他 Spoke 节点以不同 NBMA 地址或不同身份覆盖注册；处理 Purge Request 时，仅允许原注册者或受信 Hub 身份清除对应条目，防止跨分支恶意注销；解析 `Forward/Reverse Transit NHS Record`（Type 3/4）时须检测节点地址重复以阻断路由环路注入。
+
+对外暴露缓存管理、Spoke 身份密钥绑定与单包核验接口，附带构建文件与离线单元测试，验证正常注册/解析/续期、HMAC 认证失败与缺失 End-of-Extensions 拦截、C=1 未知扩展报错、跨 Spoke 劫持注册与伪造 Purge 阻断、Holding Time 到期清理以及 Transit NHS 环路检测。
