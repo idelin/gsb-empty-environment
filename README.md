@@ -1,0 +1,5 @@
+在支持 CXL 2.0/3.0 的多租户服务器平台中，主机桥（Host Bridge）、根端口及 Type-3 内存扩展设备通过 HDM（Host-managed Device Memory）译码器将系统物理地址（HPA）映射到设备物理地址（DPA）。如果恶意设备固件或被篡改的枚举路径在 DVSEC 与 HDM Decoder 寄存器中配置重叠的 HPA 区间、非法的交错粒度（Interleave Granularity）与路数（Interleave Ways）组合，或者在 `Lock On Commit` 置位后仍试图重编程译码器，就可能劫持宿主内核关键物理内存页或引发跨租户内存串扰。需要为主机固件与虚拟化监控宿主实现一套可嵌入的 C++17 HDM 译码器安全校验库。
+
+库模块需按小端位域布局解析 CXL HDM Decoder Capability 头部及各译码器控制块（含 64 位 Base、64 位 Size、Control 寄存器的 IG/IW/Commit/Committed/Lock On Commit/Target Type 位域，以及 64 位 Target List 寄存器）。校验逻辑必须强制满足多项硬件规范不变量：所有译码器的 Base 与 Size 必须对齐至 256MB 边界且 Size 不可为零，Base + Size 不得发生 64 位回绕；同一层级的已提交译码器 HPA 区间严禁相互重叠，且子级端口/设备的译码范围必须严格落入其上级主机桥已声明的 CFMWS（CXL Fixed Memory Window）合法窗口内；交错路数仅允许规范定义的合法编码（如 1/2/4/8/16 及特定 3/6/12 路）且必须与有效目标端口数一致，交错粒度须满足最小 256B 幂次约束；对于端点的 DPA 分配，要求按译码器索引顺序连续且不重叠，禁止跳号提交（Decoder Commit Order 约束）。一旦 `Lock On Commit` 与 `Committed` 同时生效，任何修改 Base/Size/Target 或清除 Commit 位的操作均须被拦截。
+
+实现须完全基于 C++17 标准库，无任何外部依赖，提供清晰的寄存器解析、拓扑一致性检查与 HPA-to-DPA 路由译码接口，附带 CMake 构建定义与全面测试。测试集应覆盖单路与多路交错译码的正确地址映射、HPA 区间重叠与越出 CFMWS 窗口拦截、256MB 未对齐与 64 位溢出检测、非法 IG/IW 编码拒收、锁定态篡改阻断以及端点译码器乱序提交拒绝等正反场景。
