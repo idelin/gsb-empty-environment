@@ -1,0 +1,9 @@
+物联网固件安全网关与容器镜像准入服务在挂载或解包外部 SquashFS v4.0 只读文件系统镜像前，经常遭遇针对只读压缩镜像的底层结构攻击：攻击者可在 Superblock 中伪造表偏移使 `inode_table_start`、`directory_table_start` 与 `fragment_table_start` 相互重叠以隐藏恶意文件，或在多个文件的 `block_list` 中指向同一压缩块制造百倍解压膨胀炸弹（Block Sharing Bomb），亦或在 `Basic/Extended Symlink` 与目录项名称中植入 `../`、NUL 字节或绝对路径逃逸目标提取根目录。请为该 C++17 固件准入宿主实现一套可嵌入的纯标准库 SquashFS v4.0 静态结构与安全异常检测库（不依赖外部解压库，对未压缩块与受限 RLE/原始块做直接解析，对压缩块执行元数据与膨胀比预算核查并支持注入解压回调）。
+
+核心格式规范与安全不变量：
+1. **Superblock（96 字节，小端序）严格核验**：校验魔数 `0x73717368`（`hsqs`）、版本 `s_major=4` / `s_minor=0`、`block_size` 必须为 4096 到 1048576 之间的 2 的幂且与 `block_log`（`12..20`）严格一致、`bytes_used` 不得超过镜像总长度、各元数据表起始偏移（`id_table_start`、`xattr_id_table_start`、`inode_table_start`、`directory_table_start`、`fragment_table_start`、`export_table_start`）除允许为 `0xFFFFFFFFFFFFFFFF`（表不存在）外必须单调有序且互不重叠、严格落在 `[96, bytes_used]` 区间内。
+2. **Metadata Block（2 字节头 + 最多 8192 字节）与压缩膨胀比预算**：解析指向 `inode_table` 与 `directory_table` 的元数据块引用（高 32 位为块偏移、低 16 位为块内偏移 `< 8192`），识别第 15 位（`0x8000`）未压缩标志；校验每个元数据块在表范围内不越界且块长不为 0。对普通文件 Inode（Type 1/8）的 `blocks_start` 与 `block_sizes[]` 以及 `fragment_block_index`/`block_offset`，追踪全局物理数据区间占用情况，检测跨文件共享同一物理数据块引发的逻辑总解压大小超过设定膨胀上限（如总逻辑字节 / 物理镜像大小 > 策略阈值）或 `fragment_block_index` 越界、碎片偏移超出 `block_size` 的畸形构造。
+3. **目录树遍历、Inode 环路与路径穿越阻断**：从 `root_inode_ref` 开始按目录表 Header（`count + 1` 条目、同一 Header 内共享 `start_block` 与 `inode_number` 基准）递归遍历整棵文件系统树，严格校验每个目录项名称长度 `name_size + 1` 不越界、不含 `/`、`\0`、`.`、`..`，同目录内不存在重名项；维护已访问目录 Inode 集合以阻断目录硬链接/引用环路与超深嵌套。
+4. **符号链接逃逸与设备节点越权检测**：针对 `Basic Symlink`（Type 3）与 `Extended Symlink`（Type 10），解析 `target_path` 并在虚拟根目录语义下模拟规范化路径，凡指向绝对路径（以 `/` 开头）或相对路径回溯突破镜像根目录的符号链接立即标记为 `SymlinkEscape`；针对 `Character/Block Device`（Type 4/5/11/12）与含 `SUID`/`SGID` 权限位（`04000`/`02000`）的 Inode 按策略输出高危权限告警。
+
+导出 `SquashFsInspector`、`InspectionPolicy`、`SquashFsFinding` 与 `InspectionSummary`，附带 CMake 构建配置及零外部依赖单元测试，通过代码合成合法未压缩 SquashFS v4.0 镜像及表偏移重叠、跨文件块共享膨胀炸弹、`block_size`/`block_log` 不一致、目录环路、含 `../` 目录项、逃逸根目录的符号链接与 `fragment` 越界等对抗测试镜像。
