@@ -1,0 +1,5 @@
+多核异构 SoC 中的电源、时钟、电压与复位域由安全协处理器通过 ARM SCMI（System Control and Management Interface）协议统一管理，多个操作系统与虚拟化代理（Agent）各自通过独立的共享内存通道（Shmem / SMT）提交控制消息。若平台固件在解析 SMT 共享内存头与协议消息时未严格区分通道所属 Agent ID，或未校验设备与协议访问控制列表、竞态标志位与降频降压越界参数，低权限客户机代理即可越权关闭安全核心时钟、复位其他租户设备或通过修改共享内存长度字段触发固件越界读取。请为平台控制固件宿主编写一套可调用的 C++17 SCMI 通道与权限隔离库。
+
+模块需按小端布局解码 28 字节 SMT（Shared Memory Transport）头部（含保留区、`channel_status` 的 Free/Error 位、保留字段、`channel_flags`、`length` 及 32 位 `message_header`，拆解 `message_id`、`message_type`、`protocol_id`、`token` 与保留位）。进入业务仲裁前必须执行硬性边界与状态校验：仅当通道 `channel_status` 处于已占用（非 Free）且无 Error 标记时才接受入站消息，校验 `length` 至少包含 4 字节消息头且不超过共享内存槽上限，拒绝所有未定义保留位非零的头部。核心权限引擎维护 Agent-Protocol-Resource 三维授权矩阵（由宿主注入，涵盖 Base、Power Domain、Clock、Reset Domain 等协议）：核验入站通道绑定的 `agent_id` 是否拥有目标 `protocol_id` 与具体 `domain_id`/`clock_id` 的独占或共享操作权；针对共享资源，禁止非特权代理修改其他活跃代理正在使用的时钟速率或触发强制断电；对 `BASE_SET_DEVICE_PERMISSIONS` 与 `BASE_SET_PROTOCOL_PERMISSIONS` 等高危管理指令，强制仅允许标为特权管理者的 Agent 执行，且禁止普通代理为自身或他人提升权限或解除安全核心的不可屏蔽保护。
+
+本库基于纯 C++17 标准库构建，无外部依赖，提供 SMT 解码、通道状态机与权限仲裁接口，配套 CMake 文件与自测集。测试用例须覆盖合法通道消息处理、伪造通道长度越界与 Free 状态重放拦截、低权限 Agent 越权复位或关闭他域时钟阻断、非特权 Agent 试图调用 Base 权限设置指令扩权拒绝，以及共享资源引用计数冲突拦截。
