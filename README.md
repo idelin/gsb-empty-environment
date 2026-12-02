@@ -7,3 +7,22 @@
 4. **`glyf`/`loca` 变换子流边界核查接口**：提供针对已解压 `glyf` 变换流（36 字节固定头：`version`、`numGlyphs`、`indexFormat`、`nContourStreamSize`、`nPointsStreamSize`、`flagStreamSize`、`glyphStreamSize`、`compositeStreamSize`、`bboxStreamSize`、`instructionStreamSize`）的结构核验函数：校验 `indexFormat` 仅限 `0`（short）或 `1`（long）、各子流长度之和加上 36 字节严格等于 `glyf` `transformLength`、`bboxBitmap` 长度与 `numGlyphs` 匹配、`loca` 表 `origLength` 严格等于 `(numGlyphs + 1) * (indexFormat == 0 ? 2 : 4)`，并扫描 `nContourStream`（`int16`）与 `compositeStream` 标志位检测负数越界（除 `-1` 复合字形外不得 `< -1`）与复合字形组件索引越界（`glyphIndex >= numGlyphs`）。
 
 导出 `InspectWoff2`、`InspectGlyfTransform`、`Woff2Report` 与结构化缺陷码，配套零外部依赖 `go test` 单元测试，覆盖合法 WOFF2 文件与 `glyf` 变换流、`UIntBase128` 首字节 `0x80` 非规范编码、`UIntBase128` 32 位溢出、`totalSfntSize` 伪造偏小、`glyf`/`loca` 变换版本失配、元数据与私有区重叠、`loca` 长度与 `numGlyphs`/`indexFormat` 冲突以及复合字形索引越界等对抗场景。
+
+## 使用
+
+```go
+report := woff2guard.InspectWoff2(rawWOFF2)
+if !report.Valid {
+	for _, defect := range report.Defects {
+		log.Printf("%s: %s", defect.Code, defect.Message)
+	}
+	return
+}
+
+glyf := woff2guard.InspectGlyfTransform(decompressedGlyf, locaOrigLength)
+if !glyf.Valid {
+	return glyf.Err()
+}
+```
+
+`InspectWoff2` 只做 WOFF2 容器与目录的静态检查，不执行 Brotli 解压；`glyf` 子流检查应在解压并按 `transformLength` 精确切片后调用。`Woff2Report` 与 `GlyfTransformReport` 的 `Defects` 提供稳定缺陷码，`Err()` 可直接转换为聚合错误。
