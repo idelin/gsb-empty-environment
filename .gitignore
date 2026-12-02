@@ -1,0 +1,7 @@
+/build/
+/build-make/
+*.o
+*.a
+/pfcp_tests
+/pfcp_inspect
+*.log
