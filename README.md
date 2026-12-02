@@ -1,0 +1,9 @@
+恶意软件分析平台与云主机镜像准入服务在检查外部 `.iso` 光盘镜像时，攻击者常利用 ISO 9660 与其扩展规范（Joliet SVD 与 Rock Ridge SUSP）之间的多视图差异绕过安全扫描：例如在主卷描述符（PVD）的 8.3 文件名视图下展示无害脚本，却在 Joliet 补充卷描述符（SVD）的 UTF-16BE 视图或 Rock Ridge `NM`（Alternate Name）扩展中指向另一段恶意数据扇区；更隐蔽的手法是在 SUSP 系统使用区构造指向自身或形成闭环的 `CE`（Continuation Area）延续记录导致解析器死循环，或在 `SL`（Symbolic Link）记录中拼接 `ROOT`/`PARENT` 组件逃逸挂载目录。请为该 C++17 镜像准入宿主构建一套可嵌入的纯标准库 ISO 9660 / Joliet / Rock Ridge 安全结构检测库，零外部依赖。
+
+必须实现的核心解析与攻防检测能力：
+1. **卷描述符序列（Sector 16 起，每扇区 2048 字节）严格校验**：校验标识符 `CD001` 与版本号 `0x01`，完整扫描至终止描述符（Type `0xFF`），拒绝缺失终止符或超过最大卷描述符数量限制的镜像；解析 PVD（Type `0x01`）与所有 Joliet SVD（Type `0x02`，识别 UCS-2 Escape Sequences `%/@`、`%/C`、`%/E`），验证双端序（Both-byte order，即小端紧接大端）32 位与 16 位字段两半完全一致，任何双端序不一致（常用于针对不同架构解析器的双视图投毒）立即报 `BothEndianMismatch`。
+2. **目录记录（Directory Record）越界、跨扇区对齐与环路检测**：严格校验每条目录记录长度 `len_dr >= 33 + len_fi` 且不得跨越 2048 字节扇区边界，校验 `location_of_extent` 与 `data_length` 双端序一致性及范围不超出 `volume_space_size`；追踪已访问目录扇区集合以拦截目录树自引用环路及超深目录嵌套；检测同一目录内存在多条冲突的 `.`（`0x00`）或 `..`（`0x01`）特殊项。
+3. **SUSP / Rock Ridge 系统使用区与 `CE` 延续区闭环阻断**：解析目录项尾部的 System Use Area（处理 `SP` 跳过字节偏移），递归跟随 `CE`（Continuation Area：`extent`, `offset`, `length`）记录时必须追踪已访问 `(extent, offset)` 集合并限制最大延续深度与总字节预算，阻断 `CE` 环路与越界读取；拼接 `NM` 分片文件名并校验不得含 `/`、`\0` 或 `..`；解析 `SL` 符号链接组件（`CONTINUE`/`CURRENT`/`PARENT`/`ROOT`），模拟路径规范化并拦截逃逸镜像根目录的符号链接；检测利用 `CL`/`PL`/`RE`（重定位目录）构造的循环目录结构。
+4. **PVD / Rock Ridge / Joliet 跨视图一致性交叉审计**：对比同一镜像内 PVD（结合 Rock Ridge `NM` 名称）与 Joliet SVD 两棵目录树的文件集合及对应物理数据区 `(extent, length)` 映射；若某路径仅在 Joliet 视图可见而在 PVD 视图被隐藏（隐藏载荷），或同名路径在两套视图中指向互不相同的物理数据扇区（双视图劫持），必须精准定位并报告 `CrossViewMismatch`。
+
+库需导出 `Iso9660Inspector`、`IsoInspectionConfig`、`IsoFinding` 与 `IsoAuditReport`，配套 CMake 配置与零外部依赖单元测试，以代码动态构造合法 ISO 9660/Joliet/Rock Ridge 镜像及双端序不一致、`CE` 延续区自环、PVD 与 Joliet 同名文件指向不同扇区（双视图投毒）、Joliet 隐藏文件、`SL` `ROOT`/`PARENT` 逃逸与目录记录跨扇区截断等对抗用例。
