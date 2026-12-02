@@ -1,0 +1,13 @@
+/build/
+/build-*/
+/build-check/
+/build-toolbin/
+*.o
+*.a
+*.log
+*.plist
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+CTestTestfile.cmake
+Testing/
