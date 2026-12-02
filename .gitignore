@@ -1,0 +1,23 @@
+# CMake / build trees
+/build/
+/build-*/
+cmake-build-*/
+*.o
+*.obj
+*.a
+*.lib
+*.dylib
+*.so
+*.so.*
+*.dSYM/
+
+# Test / tooling artifacts
+pivguard_tests
+CTestTestfile.cmake
+Testing/
+
+# Editor / OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
