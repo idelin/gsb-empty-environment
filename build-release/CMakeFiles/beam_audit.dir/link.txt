@@ -1,0 +1,2 @@
+/Library/Developer/CommandLineTools/usr/bin/ar qc libbeam_audit.a CMakeFiles/beam_audit.dir/src/byte_reader.cpp.o CMakeFiles/beam_audit.dir/src/compact.cpp.o CMakeFiles/beam_audit.dir/src/iff.cpp.o CMakeFiles/beam_audit.dir/src/tables.cpp.o CMakeFiles/beam_audit.dir/src/code.cpp.o CMakeFiles/beam_audit.dir/src/control_flow.cpp.o CMakeFiles/beam_audit.dir/src/audit.cpp.o
+/Library/Developer/CommandLineTools/usr/bin/ranlib libbeam_audit.a

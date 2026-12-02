@@ -1,0 +1,3 @@
+/Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28eVLW3b3K2/workspace/build-release/install/lib/libbeam_audit.a
+/Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28eVLW3b3K2/workspace/build-release/install/include/beam_audit/opcodes.hpp
+/Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28eVLW3b3K2/workspace/build-release/install/include/beam_audit/beam_audit.hpp

@@ -1,0 +1,7 @@
+build/
+build-cmake/
+*.o
+*.a
+*.log
+beam_audit_test_valid.beam
+*.dSYM/

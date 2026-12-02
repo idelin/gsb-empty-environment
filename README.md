@@ -1,3 +1,139 @@
-电信与分布式消息平台在动态热加载第三方 Erlang BEAM 模块前，需要防范经过手改的 `.beam` 二进制文件触发虚拟机加载器越界读或栈帧破坏。BEAM 文件采用 IFF 容器封装（`FOR1` 头部加 4 字节对齐的各类 Chunk），内部字节码使用紧凑标签变长编码；一旦 `AtU8` 原子表存在越界索引、`ImpT`/`ExpT` 指向不存在的标签或函数体中 `allocate`/`deallocate` 栈帧操作不平衡、条件分支跳转到非法指令偏移，恶意模块即可在加载或调度阶段破坏运行时隔离。请为 BEAM 载荷审查宿主开发可嵌入的 C++17 检测库，离线执行 IFF 容器解析与字节码控制流安全检查。
+# BEAM Payload Audit Library
 
-库须按大端序解析 `FOR1` 魔数、总尺寸、`BEAM` 形态标识及各 4 字节对齐的子块（至少覆盖 `AtU8`/`Atom`、`Code`、`StrT`、`ImpT`、`ExpT`、`LitT`），拒绝块尺寸导致 32 位溢出、块尾填充超出文件总长、缺失必需核心块或出现重复冲突的 `Code` 块。解析 `AtU8` 时须校验原子计数与每条 UTF-8 长度前缀严丝合缝（支持新式长度扩展编码），禁止越界读取；解析 `Code` 块头（子大小、指令集版本、最大操作码、标签总数、函数总数）后，须按 BEAM 紧凑项编码规则（低 3 位主标签区分字面量/整数/原子/X 寄存器/Y 寄存器/标签/扩展标签，支持多字节变长整型）逐指令反汇编函数体。控制流与安全审计器须建立每个函数的标签位置表与基本块图：核验所有分支跳转、故障标签（fail label）与 `ExpT` 导出入口均命中已定义的合法标签且不跨函数越界跳转；跟踪每个基本块入口与出口的栈帧深度（由 `allocate`/`allocate_zero`/`deallocate`/`trim` 变更），检测沿不同前驱路径汇合到同一标签时的栈帧深度冲突、访问超出当前已分配槽位的 Y 寄存器索引，以及 `call_ext` 引用越界的 `ImpT` 外部函数槽位。纯 C++17 无第三方依赖实现，附带构建配置与覆盖合法 BEAM 模块、IFF 块越界截断、紧凑编码变长越界、跨函数标签跳转及汇合点栈帧深度失衡的单元测试。
+`beam_audit` is a dependency-free C++17 library for offline security review of
+Erlang/OTP `.beam` modules before dynamic hot loading. It parses the IFF
+container and BEAM tables, decodes the compact instruction stream, builds
+function/label control-flow graphs, and checks frame-depth and register/call
+bounds without executing BEAM bytecode.
+
+## Capabilities
+
+- Big-endian `FOR1`/size/`BEAM` header validation and four-byte chunk alignment.
+- Chunk inventory and bounds checks for `AtU8`, `Atom`, `Code`, `StrT`,
+  `ImpT`, `ExpT`, and `LitT`.
+- Rejection of truncated chunk headers/payloads, alignment padding past EOF,
+  32-bit aligned-length overflow, missing required core chunks, and duplicate
+  conflicting `Code` chunks.
+- Strict `AtU8`/`Atom` atom-table parsing: count, one-byte legacy lengths,
+  UTF-8 validation, exact table consumption, and OTP 28+ negative-count plus
+  compact variable-length atom lengths.
+- `Code` header parsing for sub-size, instruction-set version, max opcode,
+  label count, and function count.
+- BEAM compact term decoding using the low-three-bit tag and the layered
+  variable-length integer forms used by `beam_asm`.
+- Linear instruction disassembly with operand terms and source/file offsets.
+- Function grouping via `label`/`func_info`, label tables, basic-block graphs,
+  branch/fail/export target validation, and cross-function jump detection.
+- Path-sensitive stack-depth tracking for `allocate`, `allocate_zero`,
+  `deallocate`, and `trim`; merge-depth conflict detection and Y-register slot
+  bounds checks.
+- `call_ext`/`call_ext_last` `ImpT` slot validation.
+- Structured `AuditReport` diagnostics plus text and disassembly renderers and
+  a small CLI.
+
+The library is intentionally conservative: an unsupported opcode or malformed
+compact operand produces an error and stops decoding that stream instead of
+guessing instruction boundaries.
+
+## Build and Test
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
+ctest --test-dir build --output-on-failure
+```
+
+The default build creates:
+
+- `libbeam_audit.a`: embeddable static library and public headers in
+  `include/beam_audit/`.
+- `beam_audit_tests`: zero-dependency unit tests.
+- `beam_audit_cli`: offline file auditor.
+
+CLI examples:
+
+```sh
+./build/beam_audit_cli /path/to/module.beam
+./build/beam_audit_cli --disasm /path/to/module.beam
+```
+
+The CLI exits `0` when no error-severity diagnostic is present and `1`
+otherwise.
+
+On minimal macOS command-line environments where `/usr/bin/ar` is an
+`xcode-select` shim and the active developer directory is unavailable, the
+CMake configuration prefers
+`/Library/Developer/CommandLineTools/usr/bin/ar` when that binary exists.
+
+## Embedding API
+
+```cpp
+#include <beam_audit/beam_audit.hpp>
+
+int main() {
+    beam_audit::AuditOptions options;
+    beam_audit::AuditReport report = beam_audit::audit_file("module.beam", options);
+
+    for (const beam_audit::Diagnostic& diagnostic : report.diagnostics) {
+        std::cerr << beam_audit::diagnostic_text(diagnostic) << '\n';
+    }
+
+    if (!report.clean()) {
+        return 1;
+    }
+
+    for (const beam_audit::Instruction& instruction : report.instructions) {
+        // instruction.opcode, instruction.mnemonic, instruction.operands,
+        // instruction.code_offset, instruction.file_offset, ...
+    }
+}
+```
+
+`audit_bytes()` and `audit_vector()` accept an in-memory payload. All parsing
+is bounded by the supplied buffer; the audit pipeline catches format errors and
+returns them as diagnostics rather than throwing through the public audit API.
+
+Useful report fields:
+
+- `chunks`: IFF chunk offsets, declared sizes, and padding.
+- `atoms`: one-based atom names; index zero is unused.
+- `imports`, `exports`: decoded `ImpT`/`ExpT` rows.
+- `code`: decoded `Code` header and bytecode range.
+- `instructions`: ordered disassembly.
+- `functions`, `labels`, `blocks`: recovered function/label/CFG structures.
+- `diagnostics`: stable machine-readable codes such as
+  `CHUNK_DATA_TRUNCATED`, `ATOM_INVALID_UTF8`,
+  `CODE_COMPACT_ENCODING_TRUNCATED`, `CONTROL_LABEL_UNDEFINED`,
+  `CROSS_FUNCTION_LABEL_JUMP`, `STACK_DEPTH_MERGE_CONFLICT`,
+  `Y_REGISTER_OUT_OF_ALLOCATED_FRAME`, and
+  `CALL_EXT_IMPORT_OUT_OF_RANGE`.
+
+## Test Coverage
+
+`tests/test_main.cpp` and `tests/beam_builder.hpp` generate deterministic
+BEAM fixtures without Erlang or third-party dependencies. The CTest suite
+covers:
+
+- A legal AtU8/Code/StrT/ImpT/ExpT/LitT module with labels, allocation, Y
+  access, external call, deallocation, and return.
+- FOR1/chunk truncation and alignment-padding overflow.
+- Legacy AtU8 and OTP 28-style negative-count/compact-length atom tables,
+  including a multi-byte UTF-8 atom length.
+- Compact integer tiers and truncated variable-length operands.
+- Undefined export/branch labels and cross-function `jump`.
+- Different stack depths converging at one label and an out-of-range Y index.
+- Out-of-range `call_ext` import slots, missing core chunks, and duplicate
+  conflicting `Code` chunks.
+
+The same tests were also run under Clang AddressSanitizer and
+UndefinedBehaviorSanitizer.
+
+## Scope
+
+This is a static loader-facing audit library, not a BEAM emulator or a complete
+verifier for every historical/new opcode specialization. The decoder contains
+the stable core transport opcode table and a compact-term-driven boundary for
+supported instructions; unknown opcodes are reported safely. The stack analysis
+uses path-sensitive integer frame-depth states and is designed to catch
+malformed merge/frame patterns that would be dangerous during loading or
+scheduling, rather than proving full Erlang type or runtime semantics.
