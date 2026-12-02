@@ -1,0 +1,15 @@
+# CMake / build artifacts
+build/
+build-*/
+cmake-build-*/
+*.o
+*.a
+*.so
+*.dylib
+spdmv_tests
+spdmv_demo
+
+# Editor / OS
+.DS_Store
+.idea/
+.vscode/
