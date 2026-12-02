@@ -1,0 +1,8 @@
+build/
+build-cmake/
+build-make/
+.DS_Store
+*.o
+*.a
+ufs2_audit_cli
+ufs2_unit_tests
