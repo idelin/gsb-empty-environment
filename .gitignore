@@ -1,0 +1,10 @@
+build/
+build-*/
+build-san/
+build-tsan/
+*.o
+*.a
+*.so
+*.dylib
+*.exe
+raid5_tests
