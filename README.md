@@ -1,0 +1,5 @@
+嵌入式设备常采用 U-Boot FIT（Flattened Image Tree，基于 FDT/Device Tree Blob 二进制格式）打包内核、设备树与内存盘镜像。历史上多起安全启动绕过漏洞源于引导器仅校验单个镜像哈希而未校验 `configurations` 节点签名，或未防范恶意构造的同名节点遮蔽、外部数据偏移（`data-offset`/`data-position`）越界、以及把不同合法签名镜像拼装成新配置的混装攻击（Mix-and-Match）。请为安全引导宿主编写一套可集成的 C++17 FIT 镜像解析与防混装校验库。
+
+模块须从原始字节流直接解析大端序 FDT 头部（校验魔数 `0xd00dfeed`、`totalsize`、`off_dt_struct`、`off_dt_strings`、`size_dt_strings` 与 `size_dt_struct` 之间的边界包含与无重叠约束），并逐令牌解码结构块（`FDT_BEGIN_NODE`、`FDT_END_NODE`、`FDT_PROP`、`FDT_NOP`、`FDT_END`），严格检查节点嵌套深度、字符串表零终止边界、属性名称偏移合法性以及禁止同一父节点下出现重名子节点或重复关键属性（防止解析器首尾取值歧义）。在语义与安全层，库需强制执行配置级强校验策略：选定的 `/configurations/<cfg>` 必须存在带有效签名子节点的配置签名，且签名覆盖范围（`hashed-nodes` 与 `hashed-strings`）必须完整覆盖该配置节点自身、所引用的全部 `/images/<img_name>`（如 `kernel`、`fdt`、`ramdisk`）及其数据与地址属性；验证外部数据引用时，`data-offset` 与 `data-size` 之和不得溢出或越出镜像总边界；同时校验配置声明的版本号或防回滚索引不得低于宿主注入的单调安全下限，验签与摘要算法通过调用方注入的回调（附带确定性参考实现）完成。
+
+该库仅依赖 C++17 标准库，无任何外部依赖，提供 FDT 原始解析与 FIT 安全准入接口，附带 CMake 构建定义与单元自测。测试集应覆盖完整配置签名验证通过、无配置签名仅单镜像哈希时的混装拦截、重名节点遮蔽攻击检出、FDT 结构块与字符串表越界或截断拒收、外部数据偏移溢出拦截以及镜像版本回滚拒绝等核心场景。
