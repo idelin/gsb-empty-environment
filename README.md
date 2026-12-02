@@ -1,0 +1,5 @@
+微内核操作系统（以 seL4 为代表）通过多级 CNode 构成的 CSpace 树将 64 位能力指针（CPtr）解析为具体内核对象能力，并依托 Untyped 内存对象与能力派生树（CDT, Capability Derivation Tree）实现无动态堆分配的严格内存隔离。如果内核能力解析器在 Guard 位宽度与数值比对、剩余深度（depth）扣减、或者 Untyped 内存 `Retype` 水位推进与 `Revoke` 级联回收中存在边界漏洞，受控进程即可通过构造畸形 CPtr 越权访问邻近 CNode、在已分配区域重叠派生出别名对象（破坏类型安全），或保留已被撤销对象的悬空能力。请为微内核能力子系统宿主编写一个可嵌入调用的 C++17 CSpace 与 CDT 核验库。
+
+模块须实现完整的 64 位 CPtr 多级解析状态机：每个 CNode 维护基数位宽 `radix_bits`（合法范围且不致槽位溢出）、守卫位宽 `guard_bits` 及守卫值 `guard_value`；逐层解析时，按高位优先从 CPtr 截取 `guard_bits` 位并与 `guard_value` 精确比对（含 `guard_bits == 0` 与 `guard_bits + radix_bits > remaining_bits` 边界），随后截取 `radix_bits` 位作为槽索引；当剩余位数归零或命非 CNode 能力时停止，任何守卫不匹配、剩余位数不足、或递归步数超限均返回精确的 Lookup Failure 错误码。对象派生与内存安全方面，库需维护 Untyped 对象的物理基址、2 的幂次总尺寸 `size_bits` 以及单调递增的空闲水位偏移 `free_index`：执行 `Retype` 时必须按目标对象自然对齐规则对齐水位，校验派生数量乘以单对象尺寸无溢出且不超出 Untyped 剩余空间，且目标 CNode 槽位必须全空；任何派生关系均记入 CDT 树，权限复制（`Copy`/`Mint`）严格满足权利位（Read/Write/Grant/GrantReply）单调不增且禁止修改已设定的非零 Badge；执行 `Revoke` 时必须递归清空所有后代能力，且仅当 Untyped 对象下所有子对象均已撤销时才允许重置 `free_index`。
+
+全部代码仅依赖 C++17 标准库，无第三方库，提供 CMake 构建文件与自动化单元测试。测试须覆盖多层 CNode 精准寻址与 Guard 位失配拦截、剩余位不足与环路 CNode 阻断、Untyped 对齐派生与空间耗尽拒绝、`Mint` 越权扩权或篡改已有 Badge 拦截、以及 `Revoke` 级联清理后安全重置水位的全链路校验。
