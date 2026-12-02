@@ -1,0 +1,7 @@
+build/
+*.o
+*.a
+*.dylib
+compile_commands.json
+.cache/
+.vscode/

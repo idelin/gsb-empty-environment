@@ -1,5 +1,109 @@
-在支持 CXL 2.0/3.0 的多租户服务器平台中，主机桥（Host Bridge）、根端口及 Type-3 内存扩展设备通过 HDM（Host-managed Device Memory）译码器将系统物理地址（HPA）映射到设备物理地址（DPA）。如果恶意设备固件或被篡改的枚举路径在 DVSEC 与 HDM Decoder 寄存器中配置重叠的 HPA 区间、非法的交错粒度（Interleave Granularity）与路数（Interleave Ways）组合，或者在 `Lock On Commit` 置位后仍试图重编程译码器，就可能劫持宿主内核关键物理内存页或引发跨租户内存串扰。需要为主机固件与虚拟化监控宿主实现一套可嵌入的 C++17 HDM 译码器安全校验库。
+# CXL HDM Decoder Security Validation Library
 
-库模块需按小端位域布局解析 CXL HDM Decoder Capability 头部及各译码器控制块（含 64 位 Base、64 位 Size、Control 寄存器的 IG/IW/Commit/Committed/Lock On Commit/Target Type 位域，以及 64 位 Target List 寄存器）。校验逻辑必须强制满足多项硬件规范不变量：所有译码器的 Base 与 Size 必须对齐至 256MB 边界且 Size 不可为零，Base + Size 不得发生 64 位回绕；同一层级的已提交译码器 HPA 区间严禁相互重叠，且子级端口/设备的译码范围必须严格落入其上级主机桥已声明的 CFMWS（CXL Fixed Memory Window）合法窗口内；交错路数仅允许规范定义的合法编码（如 1/2/4/8/16 及特定 3/6/12 路）且必须与有效目标端口数一致，交错粒度须满足最小 256B 幂次约束；对于端点的 DPA 分配，要求按译码器索引顺序连续且不重叠，禁止跳号提交（Decoder Commit Order 约束）。一旦 `Lock On Commit` 与 `Committed` 同时生效，任何修改 Base/Size/Target 或清除 Commit 位的操作均须被拦截。
+An embeddable, dependency-free C++17 library that parses CXL 2.0/3.0 HDM
+(Host-managed Device Memory) decoder register images and enforces the hardware
+invariants a host firmware or virtualization monitor (VMM) needs to detect
+malicious or corrupted decoder programming: overlapping HPA ranges, illegal
+interleave encodings, ranges escaping a host-bridge CFMWS window, out-of-order
+endpoint commits, and post-lock re-programming.
 
-实现须完全基于 C++17 标准库，无任何外部依赖，提供清晰的寄存器解析、拓扑一致性检查与 HPA-to-DPA 路由译码接口，附带 CMake 构建定义与全面测试。测试集应覆盖单路与多路交错译码的正确地址映射、HPA 区间重叠与越出 CFMWS 窗口拦截、256MB 未对齐与 64 位溢出检测、非法 IG/IW 编码拒收、锁定态篡改阻断以及端点译码器乱序提交拒绝等正反场景。
+## Features
+
+- Little-endian register parsing with explicit bit extraction (no compiler
+  C bit-fields, so layout is ABI independent).
+- HDM Decoder Capability header and per-decoder blocks: 64-bit Base, 64-bit
+  Size, Control (IG / IW / Commit / Committing / Committed / Lock On Commit /
+  Target Type) and the 64-bit Target List words.
+- Hardware-invariant validation:
+  - Base/Size 256MB alignment, non-zero Size, no 64-bit address wrap.
+  - Committed same-level HPA ranges never overlap.
+  - Downstream decoder ranges are contained in an ancestor host-bridge CFMWS.
+  - IW restricted to 1/2/4/8/16 and 3/6/12 ways; target-list popcount must
+    match the way count; IG limited to defined 256B-based power-of-two codes.
+  - Endpoint decoders are one-way, commit in index order (no skipped index),
+    and their contiguous DPA allocation stays within device capacity.
+  - RsvdP/Rsvd control bits and Commit/Committed state conflicts are rejected.
+- Lock On Commit enforcement through a programmable decoder model.
+- HPA-to-DPA routing implementing the CXL XOR-map (power-of-two ways) and
+  modulo-map (3/6/12 ways) interleave rules.
+- CMake build and a self-contained unit-test suite (no external framework).
+
+## Layout
+
+```
+include/cxl/hdm/
+  hdm_bits.h          little-endian accessors, bit/range math
+  hdm_types.h         HdmCode, HdmError, ValidationReport, HdmResult
+  hdm_parser.h        register offsets, field (de)serialization, image parse
+  hdm_validator.h     per-decoder and decoder-set invariant checks
+  hdm_topology.h      host bridge / CFMWS / root port / endpoint tree
+  hdm_router.h        HPA -> target port / DPA translation
+  hdm_programmable.h  mutable decoder with Lock On Commit interception
+  hdm.h               umbrella header
+src/                  implementations
+tests/                zero-dependency test framework and 57 test cases
+```
+
+## Building
+
+```sh
+cmake -S . -B build
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
+
+The library target `cxl_hdm` is built as an OBJECT library (compiled objects
+only) so it links into host firmware or a monitor without requiring a static
+archiver. Add the tree with `add_subdirectory(...)` and link `cxl_hdm`, or
+compile the sources in `src/` directly. Tests are toggled with
+`-DCXL_HDM_BUILD_TESTS=ON|OFF` (default ON). The code uses only the C++17
+standard library.
+
+## Usage sketch
+
+```cpp
+#include "cxl/hdm/hdm.h"
+using namespace cxl::hdm;
+
+// 1. Parse a little-endian register image captured from the device.
+auto cap = parseHdmImage(image_bytes, image_size);
+if (!cap) { /* cap.error().code */ }
+
+// 2. Validate all decoder-set invariants (root port / switch level).
+ValidationReport report = validateDecoderSet(cap.value());
+
+// 3. For a Type-3 endpoint, enforce commit order and DPA capacity.
+ValidationReport ep = validateDecoderSet(endpoint_cap,
+                                         /*is_endpoint=*/true,
+                                         dpa_capacity);
+
+// 4. Translate an HPA once the configuration is trusted.
+auto route = routeHpa(cap.value(), hpa);
+// route.value().target_port, route.value().dpa_offset
+
+// 5. Reject any mutation once Lock On Commit + Committed are active.
+ProgrammableDecoder dec(0);
+dec.enableLockOnCommit(true);
+dec.setCommit(true);
+dec.completeCommit();
+auto blocked = dec.setBase(0xdeadbeef);  // HdmCode::LockedDecoder
+```
+
+## Topology validation
+
+Build an `HdmTopologyNode` tree rooted at a host bridge. Host bridges declare
+`CfmwsWindow` entries; every committed decoder on descendant root ports or
+endpoints must fall inside one ancestor window, and root-port target bits must
+be enabled by that window. `validateTopology` walks the tree and aggregates
+every violation into a single `ValidationReport`.
+
+## Security notes
+
+- Validation never trusts device-reported alignment: every Base, Size and
+  window is re-checked against the 256MB boundary and the wrap predicate.
+- Overlap checks use half-open intervals and explicit no-wrap predicates, so
+  integer overflow cannot be used to smuggle an overlapping decoder through.
+- The lock is evaluated on every mutating call; the only documented exit is a
+  full decoder reset (`ProgrammableDecoder::reset`).
+- Errors carry an `HdmCode`, an optional node/decoder index, and a human
+  readable detail string to support audit logging.
