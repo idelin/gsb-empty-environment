@@ -1,0 +1,5 @@
+SoC 芯片在量产态通常会锁闭 JTAG/SWD 外部调试口，仅在通过挑战-应答调试认证后按最小权限开放 ARM CoreSight DAP（Debug Access Port）的指定访问端口（MEM-AP）。若芯片安全监控固件或硬件仿真层在解析 CoreSight ROM Table 与 MEM-AP 控制状态字（CSW）时，未能阻止调试器篡改 `Prot` 安全属性位、绕过 `DBGEN`/`SPIDEN` 认证信号，或通过畸形 ROM Table 指针形成环路与越界探测，攻击者即可通过调试通道直接转储安全世界（Secure World）密钥内存。请为 SoC 安全监控宿主实现一套可嵌入的 C++17 CoreSight DAP 访问过滤与拓扑核验库。
+
+库需精确解析 MEM-AP 的 32 位 CSW（Control/Status Word）寄存器、TAR（Transfer Address Register）及 64 位大物理地址扩展字段，以及 Class 0x1 / Class 0x9 CoreSight ROM Table 条目（含 20 位地址偏移、Format 位、Present 位与电源域标志）。在执行每次调试读/写请求前，过滤引擎须结合当前芯片生命周期状态与四项调试认证信号（`DBGEN`、`NIDEN`、`SPIDEN`、`SPNIDEN`）实施强校验：当 `SPIDEN` 未拉高时，任何试图通过 CSW `HProt`/`SProt` 发起安全态（Secure）内存访问或访问安全基址区间（由调用方注入安全物理地址映射表）的请求必须立即拒绝；校验 `DeviceEn` 位与传输位宽（Size 位域仅允许 8/16/32/64 位且不得超过 AP 实现支持的最大宽度），同时检查 TAR 地址与传输宽度自然对齐、批量自增（`AddrInc`）不得跨越 1KB/4KB 寻址页边界导致回绕越界；对 ROM Table 递归遍历实施深度上限与已访问物理地址集合去重，拦截自指/互指环路、保留位非零条目及指向未映射/受保护地址空间的恶意组件指针。
+
+代码完全基于 C++17 标准库，无第三方依赖，对外暴露 CSW 校验、访问决策与 ROM Table 安全遍历接口，提供 CMake 构建脚本与单元测试。测试需涵盖认证开启后的非安全区合规访问、`SPIDEN` 关闭时伪造安全属性越权拦截、未对齐与跨页自增回绕阻断、ROM Table 环路与越界指针检出、非法 CSW 传输位宽与保留位拒绝等关键场景。
