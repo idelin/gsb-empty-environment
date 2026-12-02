@@ -1,3 +1,172 @@
-PowerPC64 服务器固件 OPAL 在切换客户分区（LPID）与 Radix 树地址翻译上下文时，若分区表（PATB）与进程表（PRTB）中的四级基数树根指针、有效页大小（RTS/RPDS）或叶节点权限位未经严格审查，恶意分区可通过构造越界 `RPN` 物理页号、滥用 `SW` 保留位或将进程表指针指向宿主内存区域实现跨分区越权读写。请为固件安全审计宿主编写可直接集成的 C++17 核验库，离线校验 PATB/PRTB 表项与多级 Radix 页表快照。
+# PowerPC64 Radix Firmware Audit Library
 
-库需按大端序（PowerPC 规范字节序）解析 16 字节 PATB 表项（DW0 提取 HR 标志、5 位 RTS 编码、44 位四级树根物理地址与 5 位 RPDS 首级目录大小；DW1 提取 PRTB 物理基址与 PRTS 表大小编码）以及对应的 16 字节 PRTB 进程表项（按 PID 索引）。在逐级遍历四级 Radix 树（每级目录与叶表项均为大端 64 位）时，须精确核验：有效位 V=1 时若为非叶目录项（L=0），其 NLS 下一级目录大小不得小于 5 且不得超过剩余未翻译有效地址位数，且下一级表物理基址须按 `2^(NLS + 3)` 字节严格对齐并落在当前 LPID 被授予的物理内存白名单内；若为叶表项（L=1），须校验 RPN 与页大小掩码对齐、无 64 位地址回绕、禁止同时赋予写权限与执行权限（W^X 策略由宿主开关控制），且禁止任何指针形成跨级回指环路。对于分区撤销或页表更新事务，库还须检验 `tlbie` 失效范围是否覆盖所有受影响的 LPID/PID 与虚拟地址区间，防止陈旧 TLB 项遗留。交付零第三方依赖的 C++17 源码、头文件、构建配置与测试集，覆盖大端四级树合法翻译、NLS 位宽越界、未对齐目录指针、跨 LPID 物理内存越界及页表成环拦截。
+`radix_audit` is a zero-dependency C++17 library for offline security auditing
+of PowerPC64 OPAL/POWER Radix partition tables (`PATB`), process tables
+(`PRTB`), and multi-level Radix page-table snapshots. All table words are
+decoded as PowerPC big-endian 64-bit values.
+
+The library is intended for firmware audit hosts, hypervisor forensic tools,
+and CI checks that consume a memory snapshot rather than executing the guest.
+
+## Features
+
+- Big-endian decoding for 16-byte `PATB` entries, 16-byte `PRTB` entries,
+  directory entries, and leaf PTEs.
+- Two root-descriptor layouts:
+  - `PatbFormat::PowerIsa30Packed`: the POWER ISA 3.0 / Linux / QEMU packed
+    layout, including the split 5-bit RTS encoding, low-5-bit `RPDS`, and
+    `RPDB` mask `0x0FFFFFFFFFFFFF00`.
+  - `PatbFormat::Compact44`: the explicit 44-bit root-field audit layout from
+    this task: HR at bit 63, RTS at bits 58..62, root address at bits
+    8..51, and `RPDS` at bits 0..4.
+- `PATB DW1` parsing for `PRTB` base (`0x0FFFFFFFFFFFF000`), `PRTS`
+  (`0x1F`), and `PRTB` size `2^(12 + PRTS)` bytes, with the architected
+  `PRTS <= 24` limit and 16-byte PID stride.
+- Four-level Radix traversal with checks for:
+  - valid bit `V`;
+  - leaf bit `L`;
+  - `NLS >= 5` and `NLS <= remaining untranslated address bits`;
+  - next-directory alignment to `2^(NLS + 3)`;
+  - LPID-specific physical-memory whitelist containment for tables and pages;
+  - leaf `RPN` alignment to the derived page-size mask;
+  - 64-bit address addition/wrap checks;
+  - configurable W^X rejection of simultaneous write and execute bits;
+  - reserved `SW` bit rejection;
+  - active-path cycle detection for cross-level pointer back-edges;
+  - depth and scan-budget limits.
+- `tlbie` transaction coverage checking for LPID/PID context and inclusive
+  virtual-address intervals, including partition-wide invalidation and optional
+  broadcast-only revocation checks.
+- A small deterministic CTest suite covering the required attack and legal
+  translation cases.
+
+## Layout
+
+```text
+include/radix_audit/endian.hpp      Big-endian load/store helpers
+include/radix_audit/types.hpp       Findings, ranges, whitelist, configuration
+include/radix_audit/memory.hpp      MemorySource and snapshot implementations
+include/radix_audit/tables.hpp      PATB/PRTB and Radix field definitions
+include/radix_audit/auditor.hpp     RadixAuditor and translation results
+include/radix_audit/tlbie.hpp       TLBIE coverage model and checker
+include/radix_audit/radix_audit.hpp Umbrella header
+src/                                Library implementation
+tests/test_radix_audit.cpp          Zero-dependency test executable
+CMakeLists.txt                      Static library and CTest configuration
+```
+
+## Build and Test
+
+Requires a C++17 compiler and CMake 3.16 or newer.
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
+ctest --test-dir build --output-on-failure
+```
+
+The default build enables `-Wall -Wextra -Wpedantic -Wshadow -Wconversion`
+and `-Werror` for the library and tests.
+
+To install the static library and headers:
+
+```sh
+cmake --install build --prefix "$TMPDIR/radix-audit-install"
+```
+
+On macOS toolchains where `/usr/bin/ar` is an unavailable Xcode shim, CMake
+automatically falls back to `/Library/Developer/CommandLineTools/usr/bin/ar`
+and `ranlib` when those binaries are present.
+
+## Integration Example
+
+```cpp
+#include "radix_audit/radix_audit.hpp"
+
+using namespace radix_audit;
+
+int main() {
+    MemorySnapshot memory;
+    memory.addZeroRegion(0x00010000, 0x1000);  // PATB snapshot
+    memory.addZeroRegion(0x00020000, 0x1000);  // PRTB snapshot
+    memory.addZeroRegion(0x10000000, 1 << 16); // Root Radix table
+    // Write big-endian entries with MemorySnapshot::writeBe64(...).
+
+    PhysicalWhitelist allowed({
+        PhysicalRange{0x00000000, 0x80000000, "LPID-7-guest-RAM"}
+    });
+
+    AuditConfig config;
+    config.enforce_wx = true;
+    config.reject_reserved_sw = true;
+    // config.table_format = PatbFormat::Compact44; // For the 44-bit profile.
+
+    RadixAuditor auditor(config);
+    Report report = auditor.auditPid(
+        /*lpid=*/7, /*patb_base=*/0x00010000, /*pid=*/42,
+        memory, allowed);
+
+    if (hasErrors(report)) {
+        for (const Finding& finding : report) {
+            // Log findingCodeName(finding.code), severityName(...), and
+            // finding.entry_address / finding.raw_entry.
+        }
+        return 1;
+    }
+
+    TranslationResult translated = auditor.translatePid(
+        7, 0x00010000, 42, 0x0000000000001234ULL, memory, allowed);
+    if (translated.status == TranslationStatus::Translated) {
+        // translated.physical_address is the audited real address.
+    }
+
+    tlbie::InvalidationTransaction transaction;
+    transaction.partition_revocation = true;
+    transaction.affected.push_back({7, 0, true, {0, UINT64_MAX}, true});
+    transaction.operations.push_back(
+        {7, 0, false, true, true, {0, UINT64_MAX}, true, 12});
+    const tlbie::CoverageReport coverage = tlbie::verifyCoverage(transaction);
+    return coverage.covered ? 0 : 2;
+}
+```
+
+For an existing host snapshot buffer, implement `MemorySource::read` and
+`MemorySource::containsRange` over the captured physical address space. The
+auditor never mutates the snapshot.
+
+## Audit Semantics
+
+The canonical traversal follows the same address-bit accounting as a Radix
+walker. The initial RTS decoded width is `address_bits`; the root `RPDS` and
+each directory `NLS` consume index bits. For a leaf at a table whose cumulative
+index width is `consumed_bits`, the page shift is
+`address_bits - consumed_bits`. This yields the standard POWER configurations
+such as `13/9/9/9` for 4 KiB pages and `13/9/9/5` for 64 KiB pages when the
+initial width is 52.
+
+The whitelist is intentionally LPID-scoped. A table or leaf whose full range
+is not contained in the supplied `PhysicalWhitelist` produces an error rather
+than being treated as harmless because the pointer is merely readable in the
+snapshot.
+
+## Test Coverage
+
+The test binary exercises:
+
+- Big-endian PATB/PRTB field round trips for both supported layouts.
+- A legal four-level `13/9/9/9` translation with 4 KiB page and offset.
+- Full `auditPid` and `auditPartition` success paths.
+- `NLS < 5` and `NLS` exceeding the remaining address width.
+- A directory pointer failing `2^(NLS + 3)` alignment.
+- A leaf `RPN` outside the LPID physical whitelist and a `PRTB` pointer into
+  host memory.
+- A two-table cross-level pointer cycle.
+- W^X enforcement and host-switch disablement.
+- Reserved `SW` bit detection and disablement.
+- Complete and partial `tlbie` LPID/PID/VA coverage, wrong-context operations,
+  partition-wide invalidation, and non-broadcast revocation.
+
+## Dependencies
+
+The library and tests use only the C++17 standard library and project sources.
+There are no third-party runtime or build dependencies.
