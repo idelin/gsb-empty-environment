@@ -1,0 +1,5 @@
+采用 NXP i.MX 系列处理器的工业控制器与车规网关依靠片上 ROM 的 HABv4（High Assurance Boot v4）验证引导镜像。镜像头部包含 IVT（Image Vector Table）、设备配置数据（DCD，用于在验签前初始化 DDR 控制器）以及命令序列文件（CSF，包含 SRK 密钥表安装与验签区块指令）。历史上多起安全启动绕过漏洞源自攻击者利用 DCD 写指令修改 ROM 内部栈/状态寄存器，或在 CSF 的 `Authenticate Data` 指令中漏签 IVT/DCD 关键区域、亦或复用已被熔丝（eFuse）吊销的 SRK（Super Root Key）索引。请为固件安全审计宿主实现一套可嵌入调用的 C++17 HABv4 启动镜像校验库。
+
+模块须按小端解析 32 字节 IVT 头（Tag `0xD1`、大端长度 `0x0020`、版本 `0x40–0x45`），校验 `self`、`entry`、`dcd`、`boot_data` 与 `csf` 指针间的单调偏移关系，并解析 12 字节 `Boot Data` 结构以确认镜像加载基址与总长不溢出。针对 DCD 二进制流（Tag `0xD2`），库须逐条解码 `Write Data`、`Check Data` 与 `NOP` 指令，严格检查所有目标写地址必须落入宿主注入的允许外设寄存器白名单区间（如合法的 IOMUXC/DDRC 基址），彻底阻断向片上 OCRAM、ROM 内部变量区或安全控制寄存器写入的恶意 DCD 载荷，并校验指令长度对齐与总长匹配。针对 CSF 命令流（Tag `0xD4`），须完整校验 `Install SRK`、`Install CSFK`、`Authenticate CSF`、`Install Key` 与 `Authenticate Data` 的先后状态机顺序：计算 SRK 表哈希并与宿主提供的熔丝值精确比对，检查所选 `SRK Index`（0–3）未被宿主熔丝吊销掩码（`SRK_REVOKE`）标记为已吊销；核验 `Authenticate Data` 覆盖的地址区间集合（经区间合并后）必须 100% 完整覆盖 IVT、Boot Data、整个 DCD 区域以及应用镜像主体，严禁留出未签名空洞，且所有目标区间不得越出镜像合法范围（密码学验签由注入回调完成）。
+
+工程采用纯 C++17 标准库实现，无任何第三方依赖，包含清晰头文件、源码、CMake 构建配置及单元测试。测试须涵盖完整闭环签名的合法镜像放行、DCD 越界写入非法地址区阻断、已吊销 SRK 索引与错误 SRK 熔丝哈希拦截、CSF 漏签 DCD 或应用代码段空洞检出、以及畸形 Tag/长度溢出与非法命令顺序拒绝等场景。
