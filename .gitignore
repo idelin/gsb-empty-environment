@@ -1,0 +1,10 @@
+/build/
+/build-*/
+*.o
+*.a
+*.dSYM/
+/scratch_p256
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+CTestTestfile.cmake
