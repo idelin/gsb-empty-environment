@@ -1,0 +1,5 @@
+/build/
+/*.o
+/*.a
+/mle_guard_tests
+/compile_commands.json
