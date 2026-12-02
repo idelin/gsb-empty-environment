@@ -1,0 +1,10 @@
+/build/
+/build-*/
+/cmake-build-*/
+*.o
+*.obj
+*.a
+*.so
+*.dylib
+*.exe
+/nrpc_tests
