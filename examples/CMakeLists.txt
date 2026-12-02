@@ -1,0 +1,5 @@
+add_executable(zmtp_three_hop_demo demo_three_hop.cpp)
+target_link_libraries(zmtp_three_hop_demo PRIVATE zmtp)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(zmtp_three_hop_demo PRIVATE -Wall -Wextra -Wpedantic -Wshadow)
+endif()
