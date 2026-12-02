@@ -1,0 +1,9 @@
+电子护照与边境核验芯片（eMRTD）在执行 BSI TR-03110 扩展访问控制（EAC 2.1）终端认证（Terminal Authentication v2）时，依赖三级 Card Verifiable Certificate（CVC：`CVCA` 根证书 -> `DV` 域验证者证书 -> `IS` 检查系统终端证书）授予终端读取敏感生物特征数据组（如 `DG3` 指纹与 `DG4` 虹膜）的权限。如果终端认证库只验证签名链有效而未严格按字节掩码计算 `CHAT`（Certificate Holder Authorization Template）的逐级有效权限交集，恶意受控的 `DV` 或终端可构造越权 `CHAT` 比特位、伪造 `CED`/`CXD` 6 字节 BCD 有效期绕过芯片当前日期、或在 `CAR`/`CHR` 链路中插入错位角色码，从而非法读取受保护生物特征。请给该 C++17 安全芯片仿真与网关宿主实现一套可嵌入的纯标准库 CVC 与 TA v2 校验库（签名算法通过调用方注入的回调接口完成，不依赖第三方密码库）。
+
+核心协议结构与安全不变量如下：
+1. **ISO 7816-4 CV 证书二进制解析**：严格解析标签 `7F21`（CV Certificate），其内部必须按序包含 `7F4E`（Certificate Body）与 `5F37`（Signature），禁止额外未知顶层字段或尾随字节。`7F4E` 内必须严格按顺序校验 `5F29`（CPI，固定 `0x00`）、`42`（CAR，认证机构引用，最长 16 字节 ASCII）、`7F49`（Public Key，含 `06` OID 与参数/公钥点）、`5F20`（CHR，持证人引用）、`7F4C`（CHAT）、`5F25`（CED，6 字节非压缩 BCD `YYMMDD`）与 `5F24`（CXD，6 字节非压缩 BCD `YYMMDD`）；BCD 任一字节不在 `0..9` 或日期非法（如 `0230`、`1301`）立即拒绝。
+2. **`CHAT` 角色与权限掩码逐级收敛**：`7F4C` 内含 `06`（Terminal Type OID，例如 `id-IS` `0.4.0.127.0.7.3.1.2.1`）与 `53`（Discretionary Data 权限字节）。对于 `id-IS`，`53` 固定 1 字节：高 2 位编码角色（`11`=`CVCA`、`10`=`DV domestic`、`01`=`DV foreign`、`00`=`IS`），低 2 位分别对应 `DG4`（bit 1）与 `DG3`（bit 0）。链中必须满足 `CVCA -> DV -> IS` 角色单调递减，且同链 `Terminal Type OID` 一致；最终生效权限必须是各级证书权限位按位与（AND）的交集，若下级 `IS` 声明了上级 `DV` 或 `CVCA` 未授予的 `DG3`/`DG4` 权限，必须按权限越权拒绝（或按策略标明被截断并阻断越权请求）。
+3. **信任链锚定与日期窗口推进**：逐级核对子证书 `CAR` 严格等于父证书 `CHR`；验证 `CED <= CXD`，且在芯片维护的当前可信日期 `CurrentDate` 下满足 `CED <= CurrentDate <= CXD`；支持 `CVCA Link Certificate` 轮换（仅当新旧 CVCA 同属根角色且由旧根有效签名时允许信任锚切换并推进 `CurrentDate` 单调不减，禁止借伪造证书回拨芯片日期）。
+4. **TA v2 临时密钥绑定与挑战验签**：校验 `External Authenticate` 签名输入精确拼接 `ID_PICC || r_PICC || comp(PK_PCD_eph)`（可选附加 `Auxiliary Data`），验证终端签名绑定的临时公钥哈希与芯片侧当前 PACE/Chip Authentication 会话一致，阻断跨会话重放。
+
+提供清晰的 C++17 头文件接口（如 `CvcChainVerifier`、`EffectiveChat`、`TaV2Context`）、CMake 配置与自包含单元测试，覆盖合法三级链与 `CVCA Link` 轮换、下级 `IS` 越权申请 `DG3`/`DG4`、`DV` 角色倒置、非法 BCD 日期、日期回拨企图、`CAR/CHR` 断裂以及 `TA v2` 临时公钥哈希错配等场景。
