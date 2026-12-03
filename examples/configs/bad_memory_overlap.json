@@ -1,0 +1,61 @@
+{
+  "schema": "arinc653-config/1",
+  "platform": {
+    "name": "IMA-MODULE-A",
+    "alignment": 4096,
+    "memory": [
+      { "id": "RAM_MAIN", "kind": "ram", "base": "0x00000000", "size": "4G" }
+    ]
+  },
+  "partitions": [
+    {
+      "id": "P_FMS",
+      "name": "FlightManagement",
+      "criticality": "DAL_B",
+      "memory": [
+        { "id": "FMS_CODE_DATA", "kind": "ram", "base": "0x01000000", "size": "4M" }
+      ]
+    },
+    {
+      "id": "P_DISP",
+      "name": "CrewDisplay",
+      "criticality": "DAL_C",
+      "memory": [
+        { "id": "DISP_CODE_DATA", "kind": "ram", "base": "0x01300000", "size": "2M" }
+      ]
+    }
+  ],
+  "schedule": {
+    "major_frame_us": 20000,
+    "windows": [
+      { "id": "W_FMS", "partition": "P_FMS", "start_us": 0, "duration_us": 8000 },
+      { "id": "W_DISP", "partition": "P_DISP", "start_us": 8000, "duration_us": 4000 }
+    ]
+  },
+  "ports": [
+    {
+      "id": "PORT_FMS_DISP",
+      "kind": "sampling",
+      "source": "P_FMS",
+      "destinations": ["P_DISP"],
+      "max_message_size": 1024
+    }
+  ],
+  "health_monitor": {
+    "module": [
+      { "id": "MOD_MEM", "event": "memory_violation", "target": "*", "action": "restart_module" },
+      { "id": "MOD_DEADLINE", "event": "deadline_miss", "target": "*", "action": "restart_module" },
+      { "id": "MOD_PORT_TIMEOUT", "event": "port_timeout", "target": "*", "action": "restart_partition" }
+    ],
+    "partitions": {
+      "P_FMS": [
+        { "id": "FMS_MEM", "event": "memory_violation", "target": "P_FMS", "action": "restart_partition" },
+        { "id": "FMS_DEADLINE", "event": "deadline_miss", "target": "P_FMS", "action": "restart_process" }
+      ],
+      "P_DISP": [
+        { "id": "DISP_MEM", "event": "memory_violation", "target": "P_DISP", "action": "restart_partition" },
+        { "id": "DISP_DEADLINE", "event": "deadline_miss", "target": "P_DISP", "action": "restart_partition" }
+      ]
+    }
+  }
+}

@@ -1,0 +1,98 @@
+{
+  "schema": "arinc653-config/1",
+  "platform": {
+    "name": "IMA-MODULE-A",
+    "alignment": 4096,
+    "memory": [
+      { "id": "RAM_MAIN", "kind": "ram", "base": "0x00000000", "size": "4G" }
+    ]
+  },
+  "partitions": [
+    {
+      "id": "P_AIR",
+      "name": "AirDataComputer",
+      "criticality": "DAL_A",
+      "memory": [
+        { "id": "AIR_CODE_DATA", "kind": "ram", "base": "0x03000000", "size": "1M" }
+      ]
+    },
+    {
+      "id": "P_FMS",
+      "name": "FlightManagement",
+      "criticality": "DAL_B",
+      "memory": [
+        { "id": "FMS_CODE_DATA", "kind": "ram", "base": "0x01000000", "size": "4M" }
+      ]
+    },
+    {
+      "id": "P_DISP",
+      "name": "CrewDisplay",
+      "criticality": "DAL_C",
+      "memory": [
+        { "id": "DISP_CODE_DATA", "kind": "ram", "base": "0x02000000", "size": "2M" }
+      ]
+    }
+  ],
+  "schedule": {
+    "major_frame_us": 20000,
+    "windows": [
+      { "id": "W_AIR_1", "partition": "P_AIR", "start_us": 0,     "duration_us": 2000 },
+      { "id": "W_FMS_1", "partition": "P_FMS", "start_us": 2000,  "duration_us": 6000 },
+      { "id": "W_DISP_1", "partition": "P_DISP", "start_us": 8000, "duration_us": 4000 },
+      { "id": "W_FMS_2", "partition": "P_FMS", "start_us": 14000, "duration_us": 4000 }
+    ]
+  },
+  "ports": [
+    {
+      "id": "PORT_AIR_FMS",
+      "name": "air_data_sampling",
+      "kind": "sampling",
+      "source": "P_AIR",
+      "destinations": ["P_FMS"],
+      "max_message_size": 256,
+      "refresh_period_us": 20000,
+      "validity_timeout_us": 60000
+    },
+    {
+      "id": "PORT_FMS_DISP",
+      "name": "fms_display_sampling",
+      "kind": "sampling",
+      "source": "P_FMS",
+      "destinations": ["P_DISP"],
+      "max_message_size": 1024,
+      "refresh_period_us": 20000,
+      "validity_timeout_us": 40000
+    },
+    {
+      "id": "PORT_DISP_FMS_CMD",
+      "name": "crew_command_queue",
+      "kind": "queuing",
+      "source": "P_DISP",
+      "destinations": ["P_FMS"],
+      "max_message_size": 128,
+      "queue_capacity": 16,
+      "receive_timeout_us": 100000
+    }
+  ],
+  "health_monitor": {
+    "module": [
+      { "id": "MOD_MEM_VIOLATION", "event": "memory_violation", "target": "*", "action": "restart_module" },
+      { "id": "MOD_DEADLINE", "event": "deadline_miss", "target": "*", "action": "restart_module" },
+      { "id": "MOD_PORT_TIMEOUT", "event": "port_timeout", "target": "*", "action": "restart_partition" }
+    ],
+    "partitions": {
+      "P_AIR": [
+        { "id": "AIR_MEM", "event": "memory_violation", "target": "P_AIR", "action": "escalate", "escalates_to": "MOD_MEM_VIOLATION" },
+        { "id": "AIR_DEADLINE", "event": "deadline_miss", "target": "P_AIR", "action": "restart_partition" }
+      ],
+      "P_FMS": [
+        { "id": "FMS_MEM", "event": "memory_violation", "target": "P_FMS", "action": "restart_partition" },
+        { "id": "FMS_DEADLINE", "event": "deadline_miss", "target": "P_FMS", "action": "restart_process" }
+      ],
+      "P_DISP": [
+        { "id": "DISP_MEM", "event": "memory_violation", "target": "P_DISP", "action": "restart_partition" },
+        { "id": "DISP_DEADLINE", "event": "deadline_miss", "target": "P_DISP", "action": "restart_partition" }
+      ]
+    }
+  }
+}

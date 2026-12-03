@@ -1,0 +1,21 @@
+# CMake / build artifacts
+/build/
+/build-*/
+cmake-build-*/
+*.o
+*.a
+*.so
+*.dylib
+
+# CMake generated files
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+CTestTestfile.cmake
+Testing/
+
+# Editor / OS
+.DS_Store
+.idea/
+.vscode/
+*.swp

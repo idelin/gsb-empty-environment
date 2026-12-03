@@ -1,0 +1,50 @@
+{
+  "schema": "arinc653-config/1",
+  "platform": {
+    "name": "IMA-CASCADE-DEMO",
+    "alignment": 4096,
+    "memory": [ { "id": "RAM", "base": "0x00000000", "size": "4G" } ]
+  },
+  "partitions": [
+    { "id": "P_UP", "name": "UpstreamSensor", "criticality": "DAL_B",
+      "memory": [ { "id": "UP_MEM", "base": "0x01000000", "size": "1M" } ] },
+    { "id": "P_DOWN", "name": "DownstreamActuator", "criticality": "DAL_C",
+      "memory": [ { "id": "DOWN_MEM", "base": "0x02000000", "size": "1M" } ] }
+  ],
+  "schedule": {
+    "major_frame_us": 10000,
+    "windows": [
+      { "id": "W_UP", "partition": "P_UP", "start_us": 0, "duration_us": 4000 },
+      { "id": "W_DOWN", "partition": "P_DOWN", "start_us": 4000, "duration_us": 4000 }
+    ]
+  },
+  "ports": [
+    {
+      "id": "PORT_UP_DOWN",
+      "name": "sensor_to_actuator",
+      "kind": "sampling",
+      "source": "P_UP",
+      "destinations": ["P_DOWN"],
+      "max_message_size": 128,
+      "refresh_period_us": 10000,
+      "validity_timeout_us": 30000
+    }
+  ],
+  "health_monitor": {
+    "module": [],
+    "partitions": {
+      "P_UP": [
+        { "id": "UP_MEM_STOP", "event": "memory_violation", "target": "P_UP",
+          "action": "stop_partition" },
+        { "id": "UP_DEAD", "event": "deadline_miss", "target": "P_UP",
+          "action": "restart_partition" }
+      ],
+      "P_DOWN": [
+        { "id": "DOWN_MEM_R", "event": "memory_violation", "target": "P_DOWN",
+          "action": "restart_partition" },
+        { "id": "DOWN_DEAD", "event": "deadline_miss", "target": "P_DOWN",
+          "action": "restart_partition" }
+      ]
+    }
+  }
+}

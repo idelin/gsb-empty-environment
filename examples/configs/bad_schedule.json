@@ -1,0 +1,55 @@
+{
+  "schema": "arinc653-config/1",
+  "platform": {
+    "name": "IMA-MODULE-A",
+    "alignment": 4096,
+    "memory": [
+      { "id": "RAM_MAIN", "base": "0x00000000", "size": "4G" }
+    ]
+  },
+  "partitions": [
+    { "id": "P_AIR", "name": "AirData", "criticality": "DAL_A",
+      "memory": [ { "id": "AIR_MEM", "base": "0x03000000", "size": "1M" } ] },
+    { "id": "P_FMS", "name": "FlightManagement", "criticality": "DAL_B",
+      "memory": [ { "id": "FMS_MEM", "base": "0x01000000", "size": "4M" } ] },
+    { "id": "P_DISP", "name": "Display", "criticality": "DAL_C",
+      "memory": [ { "id": "DISP_MEM", "base": "0x02000000", "size": "2M" } ] }
+  ],
+  "schedule": {
+    "major_frame_us": 20000,
+    "windows": [
+      { "id": "W_AIR",  "partition": "P_AIR",  "start_us": 0,     "duration_us": 2000 },
+      { "id": "W_FMS1", "partition": "P_FMS",  "start_us": 2000,  "duration_us": 6000 },
+      { "id": "W_DISP", "partition": "P_DISP", "start_us": 7000,  "duration_us": 5000 },
+      { "id": "W_FMS2", "partition": "P_FMS",  "start_us": 19000, "duration_us": 2000 }
+    ]
+  },
+  "ports": [
+    { "id": "PORT_AIR_FMS", "kind": "sampling", "source": "P_AIR",
+      "destinations": ["P_FMS"], "max_message_size": 256,
+      "refresh_period_us": 20000, "validity_timeout_us": 60000 },
+    { "id": "PORT_FMS_DISP", "kind": "sampling", "source": "P_FMS",
+      "destinations": ["P_DISP"], "max_message_size": 1024 }
+  ],
+  "health_monitor": {
+    "module": [
+      { "id": "MOD_MEM", "event": "memory_violation", "target": "*", "action": "restart_module" },
+      { "id": "MOD_DEADLINE", "event": "deadline_miss", "target": "*", "action": "restart_module" },
+      { "id": "MOD_PORT_TIMEOUT", "event": "port_timeout", "target": "*", "action": "restart_partition" }
+    ],
+    "partitions": {
+      "P_AIR": [
+        { "id": "AIR_MEM_R", "event": "memory_violation", "target": "P_AIR", "action": "restart_partition" },
+        { "id": "AIR_DEAD", "event": "deadline_miss", "target": "P_AIR", "action": "restart_partition" }
+      ],
+      "P_FMS": [
+        { "id": "FMS_MEM_R", "event": "memory_violation", "target": "P_FMS", "action": "restart_partition" },
+        { "id": "FMS_DEAD", "event": "deadline_miss", "target": "P_FMS", "action": "restart_process" }
+      ],
+      "P_DISP": [
+        { "id": "DISP_MEM_R", "event": "memory_violation", "target": "P_DISP", "action": "restart_partition" },
+        { "id": "DISP_DEAD", "event": "deadline_miss", "target": "P_DISP", "action": "restart_partition" }
+      ]
+    }
+  }
+}

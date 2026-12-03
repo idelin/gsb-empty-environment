@@ -1,0 +1,9 @@
+# Arinc653Config.cmake
+# Consumed by downstream projects via find_package(Arinc653).
+# The exported target is arinc653::verify.
+include("${CMAKE_CURRENT_LIST_DIR}/Arinc653VerifyTargets.cmake")
+
+# Provide the short, stable consumer-facing alias.
+if(TARGET arinc653::arinc653_verify AND NOT TARGET arinc653::verify)
+    add_library(arinc653::verify ALIAS arinc653::arinc653_verify)
+endif()
