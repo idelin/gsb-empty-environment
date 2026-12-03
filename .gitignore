@@ -1,0 +1,26 @@
+# Build directories
+/build/
+/build-*/
+cmake-build-*/
+
+# CMake artifacts
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+CTestTestfile.cmake
+Testing/
+compile_commands.json
+
+# Compiled objects / binaries
+*.o
+*.obj
+*.a
+*.lib
+*.exe
+lorawan11_tests
+lorawan11_verify
+
+# Editor / OS
+.DS_Store
+.vscode/
+.idea/
