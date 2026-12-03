@@ -1,0 +1,4 @@
+cmake_minimum_required(VERSION 3.16)
+project(w04_2f9d42b70a CXX)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
