@@ -1,0 +1,48 @@
+valid_minimal.luac	ok	-	smallest valid main chunk
+valid_hello.luac	ok	-	GETTABUP/LOADK/CALL/RETURN1
+valid_arithmetic.luac	ok	-	LOADI/ADDK/ADD with RK register operands
+valid_closure_tree.luac	ok	-	OP_CLOSURE references child Proto
+valid_nested_upvalues.luac	ok	-	legitimate instack=1/0 upvalue topology across two levels
+valid_numeric_for.luac	ok	-	FORPREP/FORLOOP negative offsets stay in range
+valid_generic_for.luac	ok	-	TFORPREP/TFORCALL/TFORLOOP sequence
+valid_loadkx_extraarg.luac	ok	-	LOADKX paired with EXTRAARG carrying Ax constant
+valid_setlist.luac	ok	-	NEWTABLE/SETLIST block C=1
+valid_setlist_extraarg.luac	ok	-	SETLIST C=0 paired with EXTRAARG block number
+valid_all_constant_tags.luac	ok	-	VNIL/VFALSE/VTRUE/VNUMFLT/VNUMINT/VSHRSTR/VLNGSTR
+valid_deep_nesting.luac	ok	-	8-level Proto tree
+tamper_bad_signature.luac	reject	BadSignature	signature magic mutated
+tamper_bad_version.luac	reject	BadVersion	version byte changed from 0x54
+tamper_bad_format.luac	reject	BadFormat	format byte changed from 0x00
+tamper_bad_luacdata.luac	reject	BadLuacData	LUAC_DATA first byte flipped
+tamper_width_instruction.luac	reject	BadInstructionWidth	Instruction width byte set to 3
+tamper_width_integer.luac	reject	BadIntegerWidth	Integer width byte set to 4
+tamper_width_number.luac	reject	BadNumberWidth	Number width byte set to 4
+tamper_luac_int_endian.luac	reject	BadLuacInt	LUAC_INT bytes byte-reversed (endian tamper)
+tamper_luac_num.luac	reject	BadLuacNum	LUAC_NUM canary corrupted
+varint_truncated.luac	reject	VarintTruncated	varint runs past end of buffer
+varint_too_long.luac	reject	VarintTooLong	varint with more than 10 seven-bit groups
+varint_overflow.luac	reject	VarintOverflow	varint value shifts beyond uint64_t
+register_oob.luac	reject	RegisterOutOfRange	MOVE B=200 with maxstacksize=4
+register_a_oob.luac	reject	RegisterOutOfRange	MOVE A=250 with maxstacksize=5
+stacksize_too_low.luac	reject	BadMaxStackSize	maxstacksize=1 below minimum 2
+stacksize_too_high.luac	reject	BadMaxStackSize	maxstacksize=251 above maximum 250
+numparams_oob.luac	reject	BadNumParams	numparams=5 > maxstacksize=3
+upvalue_theft_instack1.luac	reject	UpvalueParentIndex	child instack=1 idx=9 escapes parent register frame
+upvalue_theft_instack0.luac	reject	UpvalueParentIndex	child instack=0 idx=2 steals parent upvalue slot
+env_upvalue_duplicate.luac	reject	EnvUpvalueCount	main Proto declares two _ENV upvalues
+top_upvalue_mismatch.luac	reject	TopUpvalueMismatch	top-level sizeupvalues=2 != main Proto sizeupvalues=1
+closure_proto_oob.luac	reject	ClosureProtoOutOfRange	OP_CLOSURE Bx=3 with zero child Protos
+jump_negative_escape.luac	reject	JumpTargetOutOfRange	OP_JMP large negative sJ targets before code base
+jump_forward_oob.luac	reject	JumpTargetOutOfRange	OP_JMP large positive sJ targets past code end
+forjump_escape.luac	reject	JumpTargetOutOfRange	OP_FORLOOP negative sBx targets outside code
+undefined_opcode.luac	reject	UndefinedOpcode	OpCode 100 outside 0..82
+lone_extraarg.luac	reject	LoneExtraArg	OP_EXTRAARG not attached to LOADKX/SETLIST
+missing_extraarg.luac	reject	MissingExtraArg	OP_LOADKX without following OP_EXTRAARG
+extraarg_const_oob.luac	reject	ExtraArgConstantOutOfRange	LOADKX EXTRAARG Ax beyond constant table
+missing_return_terminator.luac	reject	MissingReturnTerminator	code ends with MOVE, no RETURN*
+bad_constant_tag.luac	reject	BadConstantTag	constant tag 0x07 is not a Lua 5.4 variant
+field_key_not_string.luac	reject	FieldKeyNotString	GETFIELD key constant is VNUMINT, not a string
+upvalue_index_oob.luac	reject	UpvalueIndexOutOfRange	GETUPVAL B=5 with one upvalue
+constant_index_oob.luac	reject	ConstantIndexOutOfRange	LOADK Bx=5 with one constant
+trailing_dirty_bytes.luac	reject	TrailingBytes	four dirty bytes appended after the main Proto
+depth_exceeded.luac	reject	ProtoDepthLimit	200-level Proto nesting exceeds default depth 128

@@ -1,0 +1,7 @@
+build/
+build-*/
+build-check/
+*.o
+*.a
+CMakeCache.txt
+CMakeFiles/
