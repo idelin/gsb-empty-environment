@@ -1,0 +1,9 @@
+/build/
+*.o
+*.obj
+*.a
+*.so
+*.dylib
+*.exe
+/m1553_unit_tests
+.tmp/
