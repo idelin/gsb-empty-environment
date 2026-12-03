@@ -1,0 +1,11 @@
+/build/
+/build-make/
+/build-smoke/
+/toolchain-check/
+*.o
+*.obj
+*.a
+*.lib
+*.dSYM/
+*.suo
+*.user
