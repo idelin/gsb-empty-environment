@@ -1,0 +1,1 @@
+/usr/bin/c++ -g -Wl,--dependency-file=CMakeFiles/remat_cli.dir/link.d CMakeFiles/remat_cli.dir/tools/remat_cli.cpp.o -o remat_cli  libremat.a

@@ -1,0 +1,2 @@
+/usr/bin/ar qc libremat.a CMakeFiles/remat.dir/src/activation_scheduler.cpp.o
+/usr/bin/ranlib libremat.a
