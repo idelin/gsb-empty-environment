@@ -1,3 +1,164 @@
-车联网（C-V2X / WAVE）路侧单元（RSU）与车载安全模块在接收 IEEE 1609.2 签名安全消息（如 BSM/SPaT/MAP）时，必须验证发送端假名证书或注册证书的完整信任链、有效期、地理围栏（`GeographicRegion`）以及应用权限（`PSID` 与 `SSP` 服务特定权限）。若核验组件在解码 ASN.1 OER（Octet Encoding Rules）二进制证书时容忍非规范变长编码、未核对子证书的 `ValidityPeriod` 与 `GeographicRegion` 是否严格被签发 CA 证书包含、或忽略 `HeaderInfo` 中的 `PSID` 与 `certIssuePermissions`/`appPermissions` 匹配约束，被攻陷的普通车辆或越区假名证书就能签发应急车辆优先通行或虚假路侧信号指令。
+# cv2x1609 — IEEE 1609.2 C-V2X / WAVE verification library
 
-请为车联网安全验证宿主开发可嵌入、零外部依赖的 C++17 核验库，离线解析并仲裁 IEEE 1609.2 `Ieee1609Dot2Data`（`SignedData`）与 `CertificateBase`（version 3，区分 `explicit` 显式证书与 `implicit` 隐式证书重构接口）。OER 解码层须严格遵循 ISO/IEC 8825-7 规范实现定长/变长无符号整数、长度前缀（拒绝非最短长度与超长截断）、可选字段位图（Preamble Bitmask）及开放类型（Open Type）边界校验，完整解析 `ToBeSignedCertificate` 中的 `id`、`cracaId`（3 字节）、`crlSeries`、`validityPeriod`（32 位 TAI 2004 纪元秒 `start` 与 `Duration` 单位换算）、`region`（支持 `CircularRegion`、`RectangularRegion` 列表与 `IdentifiedRegion`）、`assuranceLevel`、`appPermissions`（`PsidSsp` 列表含 `bitmapSsp` 掩码与 `opaque` 权限）及 `certIssuePermissions`（含 `minChainLength` 与 `chainLengthRange`）。信任链与策略引擎须基于调用方注入的 ECDSA P-256/P-384 验签与 SHA-256 回调，按 `HashedId8`（完整编码证书 SHA-256 的末 8 字节）逐级回溯至可信根 CA，按规范计算待签摘要 `SHA-256(SHA-256(tbsData) || SHA-256(signerCert))` 校验签名；同时强制核验每一级子证书的有效期严格落在父证书有效期子集内、地理区域严格包含于父证书围栏内（校验 90°/180° 经纬度 1/10 微度定点整数边界与矩形包含关系）、当前消息 `HeaderInfo.generationTime` 与 `generationLocation` 落在叶证书时空范围内、消息 `psid` 及所声明的 `SSP` 位图权限被叶证书 `appPermissions` 显式授权且未命中已加载 CRL 吊销条目或超链长限制。交付纯 C++17 标准库头文件、源码、CMake 配置与单元测试，覆盖合法 OER 显式三级证书链与 `SignedData` 校验、非最短 OER 长度拒绝、子证书有效期/地理围栏越出父 CA 边界拦截、`PSID`/`SSP` 越权签发及 `HashedId8` 吊销阻断。
+`cv2x1609` is an embeddable, dependency-free C++17 library for offline
+verification of IEEE 1609.2 `Ieee1609Dot2Data` (`SignedData`) and
+`CertificateBase` version 3 objects. It is intended for RSUs, OBUs, and
+vehicle security modules that receive BSM, SPaT, MAP, or other signed
+application messages.
+
+The OER decoder is written directly against ISO/IEC 8825-7 rules. Cryptography
+is injected by the host through ECDSA P-256/P-384 and SHA-256 callbacks; the
+library itself has no OpenSSL or other external dependency.
+
+## Security properties
+
+- Strict canonical OER decoding:
+  - fixed-size and variable-length unsigned integers,
+  - shortest-form length determinants only (rejects `0x80`, leading zero
+    octets, long form for values below 128, and lengths beyond the bounded
+    input),
+  - optional-field preamble bitmasks and extension preambles,
+  - bounded open types for extension additions.
+- Full `CertificateBase` parsing:
+  - `explicit` and `implicit` certificate types,
+  - `CertificateId`, `cracaId` (3 octets), `crlSeries`,
+  - `ValidityPeriod` (`Time32` seconds plus `Duration` unit conversion),
+  - `GeographicRegion`: circular, rectangular-list, and identified regions,
+  - `SubjectAssurance`, `appPermissions`, `certIssuePermissions`,
+    `certRequestPermissions`, and `verifyKeyIndicator`.
+- Trust-chain arbitration:
+  - resolves issuers by `HashedId8` = last 8 octets of SHA-256 over the full
+    COER-encoded certificate,
+  - walks from the leaf to a configured trust anchor,
+  - verifies explicit certificate signatures from the root down,
+  - reconstructs implicit certificate public keys through a host callback.
+- Signature semantics:
+  - certificate signature input is
+    `SHA-256(SHA-256(tbsCertificate) || SHA-256(issuerCertificate))`,
+  - `SignedData` signature input is
+    `SHA-256(SHA-256(tbsData) || SHA-256(leafCertificate))`.
+- Policy enforcement on every chain edge:
+  - child `ValidityPeriod` must be a subset of the issuer's,
+  - child `GeographicRegion` must be strictly contained by the issuer's,
+  - the issuer's `certIssuePermissions` must cover the child's PSIDs and SSPs,
+  - `minChainLength` / `chainLengthRange` must permit the chain depth.
+- Message enforcement:
+  - `HeaderInfo.psid` and the caller-declared SSP bitmap (or opaque SSP) must
+    be explicitly authorized by the leaf `appPermissions`,
+  - `HeaderInfo.generationTime` must lie in the leaf validity interval,
+  - `HeaderInfo.generationLocation` must lie in the leaf region when the leaf
+    is geographically bounded,
+  - leaf and issuer certificates are checked against an injected CRL store
+    keyed by `HashedId8`.
+
+## Layout
+
+```
+include/cv2x/common.hpp      error/result types, HashedId types, coordinates
+include/cv2x/oer.hpp         strict OER reader/writer
+include/cv2x/sha256.hpp      dependency-free SHA-256 helper
+include/cv2x/crypto.hpp      host-injected crypto callback interfaces
+include/cv2x/geography.hpp   region model and containment tests
+include/cv2x/1609dot2.hpp    certificate and SignedData data model/parsers
+include/cv2x/verifier.hpp    trust store, CRL store, policy verifier
+src/*.cpp                    implementation
+tests/*.cpp                  dependency-free unit-test harness
+```
+
+## Build and test
+
+```sh
+cmake -S . -B build
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
+
+The test suite uses a deterministic test double for ECDSA so that the
+digest/key/signature plumbing and policy engine can be exercised without a
+cryptographic dependency. Production hosts should map `CryptoProvider` to
+their platform crypto library.
+
+## Minimal usage
+
+```cpp
+#include "cv2x/1609dot2.hpp"
+#include "cv2x/sha256.hpp"
+#include "cv2x/verifier.hpp"
+
+cv2x::CryptoProvider crypto;
+crypto.sha256 = cv2x::sha256;
+crypto.verifyEcdsa = [](const cv2x::PublicVerificationKey& key,
+                        const cv2x::Bytes& digest,
+                        const cv2x::EcdsaSignature& sig) {
+    // Delegate to the host's ECDSA P-256/P-384 verifier.
+    return hostVerify(key, digest, sig);
+};
+crypto.reconstructImplicit =
+    [](const cv2x::ImplicitReconstructionInput& in)
+        -> std::optional<cv2x::PublicVerificationKey> {
+    // Implement ECQV reconstruction for implicit certificates, or return
+    // std::nullopt if implicit certificates are not supported.
+    return std::nullopt;
+};
+
+cv2x::CertificateStore store(cv2x::sha256);
+auto root = cv2x::parseCertificate(rootBytes);
+auto ca = cv2x::parseCertificate(caBytes);
+auto leaf = cv2x::parseCertificate(leafBytes);
+if (!root.ok() || !ca.ok() || !leaf.ok()) { /* reject */ }
+store.add(*root.value);
+store.add(*ca.value);
+store.add(*leaf.value);
+store.addTrustedRoot(*root.value);
+
+cv2x::RevocationList crl;
+crl.revoke(revokedId8);
+
+cv2x::VerificationOptions options;
+options.store = &store;
+options.revocation = &crl;
+options.nowMicroseconds = cv2x::VerificationOptions::nowSeconds(nowTai2004);
+options.messageSsp = cv2x::ServiceSpecificPermissions{
+    cv2x::ServiceSpecificPermissions::Kind::Bitmap, {}, sspBitmap};
+
+auto data = cv2x::parseIeee1609Dot2Data(wireBytes);
+if (!data.ok()) { /* reject malformed OER */ }
+
+cv2x::Verifier verifier(crypto);
+auto result = verifier.verify(*data.value, options);
+if (!result.ok) {
+    for (const auto& f : result.failures) {
+        // log cv2x::errorCodeName(f.code), f.message
+    }
+}
+```
+
+`VerificationResult::chain` is ordered leaf first and trust anchor last.
+
+## Deliberate strictness and limitations
+
+- Polygonal geographic regions are rejected as unsupported rather than
+  approximated.
+- `IdentifiedRegion` containment is checked structurally; a coordinate cannot
+  be proven inside an identified region without a geographic database, so
+  point checks against identified regions fail closed.
+- Only NIST P-256 and NIST P-384 keys/signatures are accepted for
+  verification. Brainpool alternatives are parsed structurally but rejected
+  by the policy gate.
+- Implicit certificates currently use the P-256 reconstruction value form.
+- A trust anchor must be explicitly configured. Its self-signature is not
+  re-verified by default; set `VerificationOptions::verifyRootSelfSignature`
+  when the anchor self-signature itself must be checked.
+- The CRL store accepts already-validated revocation entries keyed by
+  `HashedId8`; CRL signature/freshness validation is the host's
+  responsibility.
+- `ToBeSignedCertificate` and `HeaderInfo` encryption-key fields are outside
+  the signing-verification path and are rejected as unsupported when present.
+
+## Constants
+
+Coordinates use the IEEE 1609.2 fixed-point representation of 1/10 microdegree
+(`10^-7` degree): latitude `[-900000000, 900000000]`, longitude
+`[-1800000000, 1800000000]`. Validity `start` is TAI seconds since
+2004-01-01; `Time64` message timestamps are microseconds over the same epoch.
+`Duration::Years` uses the standard average year of 31,556,952 seconds.
