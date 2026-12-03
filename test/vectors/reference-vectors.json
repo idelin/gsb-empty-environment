@@ -1,0 +1,2844 @@
+{
+  "fractionalCases": [
+    {
+      "key": "",
+      "seed": 0,
+      "hash": 0,
+      "hashHex": "0x00000000",
+      "mod100": 0,
+      "pct": 0,
+      "weights": [
+        {
+          "variant": "red",
+          "weight": 50
+        },
+        {
+          "variant": "green",
+          "weight": 50
+        }
+      ],
+      "ratioPick": "red",
+      "ratioIndex": 0,
+      "classicPick": "red",
+      "classicIndex": 0
+    },
+    {
+      "key": "0",
+      "seed": 0,
+      "hash": 3530670207,
+      "hashHex": "0xd271c07f",
+      "mod100": 7,
+      "pct": 82.20482168253511,
+      "weights": [
+        {
+          "variant": "red",
+          "weight": 50
+        },
+        {
+          "variant": "green",
+          "weight": 50
+        }
+      ],
+      "ratioPick": "green",
+      "ratioIndex": 1,
+      "classicPick": "red",
+      "classicIndex": 0
+    },
+    {
+      "key": "hello",
+      "seed": 2538058380,
+      "hash": 1568626408,
+      "hashHex": "0x5d7f56e8",
+      "mod100": 8,
+      "pct": 36.52242962270975,
+      "weights": [
+        {
+          "variant": "red",
+          "weight": 50
+        },
+        {
+          "variant": "green",
+          "weight": 50
+        }
+      ],
+      "ratioPick": "red",
+      "ratioIndex": 0,
+      "classicPick": "red",
+      "classicIndex": 0
+    },
+    {
+      "key": "foo",
+      "seed": 0,
+      "hash": 4138058784,
+      "hashHex": "0xf6a5c420",
+      "mod100": 84,
+      "pct": 96.34668901562691,
+      "weights": [
+        {
+          "variant": "red",
+          "weight": 50
+        },
+        {
+          "variant": "green",
+          "weight": 50
+        }
+      ],
+      "ratioPick": "green",
+      "ratioIndex": 1,
+      "classicPick": "green",
+      "classicIndex": 1
+    },
+    {
+      "key": "user-1",
+      "seed": 0,
+      "hash": 4171401059,
+      "hashHex": "0xf8a28763",
+      "mod100": 59,
+      "pct": 97.12299935054034,
+      "weights": [
+        {
+          "variant": "red",
+          "weight": 50
+        },
+        {
+          "variant": "green",
+          "weight": 50
+        }
+      ],
+      "ratioPick": "green",
+      "ratioIndex": 1,
+      "classicPick": "green",
+      "classicIndex": 1
+    },
+    {
+      "key": "user-2",
+      "seed": 0,
+      "hash": 3734456267,
+      "hashHex": "0xde9747cb",
+      "mod100": 67,
+      "pct": 86.94958563428372,
+      "weights": [
+        {
+          "variant": "red",
+          "weight": 50
+        },
+        {
+          "variant": "green",
+          "weight": 50
+        }
+      ],
+      "ratioPick": "green",
+      "ratioIndex": 1,
+      "classicPick": "green",
+      "classicIndex": 1
+    },
+    {
+      "key": "user-12345",
+      "seed": 0,
+      "hash": 2833417888,
+      "hashHex": "0xa8e286a0",
+      "mod100": 88,
+      "pct": 65.97065106034279,
+      "weights": [
+        {
+          "variant": "red",
+          "weight": 50
+        },
+        {
+          "variant": "green",
+          "weight": 50
+        }
+      ],
+      "ratioPick": "green",
+      "ratioIndex": 1,
+      "classicPick": "green",
+      "classicIndex": 1
+    },
+    {
+      "key": "alice",
+      "seed": 0,
+      "hash": 1280413405,
+      "hashHex": "0x4c518edd",
+      "mod100": 5,
+      "pct": 29.811947722919285,
+      "weights": [
+        {
+          "variant": "red",
+          "weight": 50
+        },
+        {
+          "variant": "green",
+          "weight": 50
+        }
+      ],
+      "ratioPick": "red",
+      "ratioIndex": 0,
+      "classicPick": "red",
+      "classicIndex": 0
+    },
+    {
+      "key": "bob",
+      "seed": 0,
+      "hash": 2824567794,
+      "hashHex": "0xa85b7bf2",
+      "mod100": 94,
+      "pct": 65.76459375210106,
+      "weights": [
+        {
+          "variant": "red",
+          "weight": 50
+        },
+        {
+          "variant": "green",
+          "weight": 50
+        }
+      ],
+      "ratioPick": "green",
+      "ratioIndex": 1,
+      "classicPick": "green",
+      "classicIndex": 1
+    },
+    {
+      "key": "tenant-acme:u42",
+      "seed": 0,
+      "hash": 493663755,
+      "hashHex": "0x1d6cb60b",
+      "mod100": 55,
+      "pct": 11.49400498252362,
+      "weights": [
+        {
+          "variant": "red",
+          "weight": 50
+        },
+        {
+          "variant": "green",
+          "weight": 50
+        }
+      ],
+      "ratioPick": "red",
+      "ratioIndex": 0,
+      "classicPick": "green",
+      "classicIndex": 1
+    },
+    {
+      "key": "flagX:user-7",
+      "seed": 0,
+      "hash": 2576859745,
+      "hashHex": "0x9997c261",
+      "mod100": 45,
+      "pct": 59.997191303409636,
+      "weights": [
+        {
+          "variant": "red",
+          "weight": 50
+        },
+        {
+          "variant": "green",
+          "weight": 50
+        }
+      ],
+      "ratioPick": "green",
+      "ratioIndex": 1,
+      "classicPick": "red",
+      "classicIndex": 0
+    },
+    {
+      "key": "你好世界",
+      "seed": 0,
+      "hash": 806296289,
+      "hashHex": "0x300f1ae1",
+      "mod100": 89,
+      "pct": 18.77304839435965,
+      "weights": [
+        {
+          "variant": "red",
+          "weight": 50
+        },
+        {
+          "variant": "green",
+          "weight": 50
+        }
+      ],
+      "ratioPick": "red",
+      "ratioIndex": 0,
+      "classicPick": "green",
+      "classicIndex": 1
+    },
+    {
+      "key": "🎉🚀",
+      "seed": 0,
+      "hash": 153241366,
+      "hashHex": "0x09224716",
+      "mod100": 66,
+      "pct": 3.5679285880178213,
+      "weights": [
+        {
+          "variant": "red",
+          "weight": 50
+        },
+        {
+          "variant": "green",
+          "weight": 50
+        }
+      ],
+      "ratioPick": "red",
+      "ratioIndex": 0,
+      "classicPick": "green",
+      "classicIndex": 1
+    },
+    {
+      "key": "client-9f8e7d6c",
+      "seed": 0,
+      "hash": 563972312,
+      "hashHex": "0x219d88d8",
+      "mod100": 12,
+      "pct": 13.131003640592098,
+      "weights": [
+        {
+          "variant": "red",
+          "weight": 50
+        },
+        {
+          "variant": "green",
+          "weight": 50
+        }
+      ],
+      "ratioPick": "red",
+      "ratioIndex": 0,
+      "classicPick": "red",
+      "classicIndex": 0
+    },
+    {
+      "key": "1234567890",
+      "seed": 0,
+      "hash": 839148365,
+      "hashHex": "0x3204634d",
+      "mod100": 65,
+      "pct": 19.537945394404233,
+      "weights": [
+        {
+          "variant": "red",
+          "weight": 50
+        },
+        {
+          "variant": "green",
+          "weight": 50
+        }
+      ],
+      "ratioPick": "red",
+      "ratioIndex": 0,
+      "classicPick": "green",
+      "classicIndex": 1
+    },
+    {
+      "key": "",
+      "seed": 0,
+      "hash": 0,
+      "hashHex": "0x00000000",
+      "mod100": 0,
+      "pct": 0,
+      "weights": [
+        {
+          "variant": "A",
+          "weight": 10
+        },
+        {
+          "variant": "B",
+          "weight": 20
+        },
+        {
+          "variant": "C",
+          "weight": 70
+        }
+      ],
+      "ratioPick": "A",
+      "ratioIndex": 0,
+      "classicPick": "A",
+      "classicIndex": 0
+    },
+    {
+      "key": "0",
+      "seed": 0,
+      "hash": 3530670207,
+      "hashHex": "0xd271c07f",
+      "mod100": 7,
+      "pct": 82.20482168253511,
+      "weights": [
+        {
+          "variant": "A",
+          "weight": 10
+        },
+        {
+          "variant": "B",
+          "weight": 20
+        },
+        {
+          "variant": "C",
+          "weight": 70
+        }
+      ],
+      "ratioPick": "C",
+      "ratioIndex": 2,
+      "classicPick": "A",
+      "classicIndex": 0
+    },
+    {
+      "key": "hello",
+      "seed": 0,
+      "hash": 613153351,
+      "hashHex": "0x248bfa47",
+      "mod100": 51,
+      "pct": 14.276088937185705,
+      "weights": [
+        {
+          "variant": "A",
+          "weight": 10
+        },
+        {
+          "variant": "B",
+          "weight": 20
+        },
+        {
+          "variant": "C",
+          "weight": 70
+        }
+      ],
+      "ratioPick": "B",
+      "ratioIndex": 1,
+      "classicPick": "C",
+      "classicIndex": 2
+    },
+    {
+      "key": "foo",
+      "seed": 0,
+      "hash": 4138058784,
+      "hashHex": "0xf6a5c420",
+      "mod100": 84,
+      "pct": 96.34668901562691,
+      "weights": [
+        {
+          "variant": "A",
+          "weight": 10
+        },
+        {
+          "variant": "B",
+          "weight": 20
+        },
+        {
+          "variant": "C",
+          "weight": 70
+        }
+      ],
+      "ratioPick": "C",
+      "ratioIndex": 2,
+      "classicPick": "C",
+      "classicIndex": 2
+    },
+    {
+      "key": "user-1",
+      "seed": 0,
+      "hash": 4171401059,
+      "hashHex": "0xf8a28763",
+      "mod100": 59,
+      "pct": 97.12299935054034,
+      "weights": [
+        {
+          "variant": "A",
+          "weight": 10
+        },
+        {
+          "variant": "B",
+          "weight": 20
+        },
+        {
+          "variant": "C",
+          "weight": 70
+        }
+      ],
+      "ratioPick": "C",
+      "ratioIndex": 2,
+      "classicPick": "C",
+      "classicIndex": 2
+    },
+    {
+      "key": "user-2",
+      "seed": 0,
+      "hash": 3734456267,
+      "hashHex": "0xde9747cb",
+      "mod100": 67,
+      "pct": 86.94958563428372,
+      "weights": [
+        {
+          "variant": "A",
+          "weight": 10
+        },
+        {
+          "variant": "B",
+          "weight": 20
+        },
+        {
+          "variant": "C",
+          "weight": 70
+        }
+      ],
+      "ratioPick": "C",
+      "ratioIndex": 2,
+      "classicPick": "C",
+      "classicIndex": 2
+    },
+    {
+      "key": "user-12345",
+      "seed": 0,
+      "hash": 2833417888,
+      "hashHex": "0xa8e286a0",
+      "mod100": 88,
+      "pct": 65.97065106034279,
+      "weights": [
+        {
+          "variant": "A",
+          "weight": 10
+        },
+        {
+          "variant": "B",
+          "weight": 20
+        },
+        {
+          "variant": "C",
+          "weight": 70
+        }
+      ],
+      "ratioPick": "C",
+      "ratioIndex": 2,
+      "classicPick": "C",
+      "classicIndex": 2
+    },
+    {
+      "key": "alice",
+      "seed": 0,
+      "hash": 1280413405,
+      "hashHex": "0x4c518edd",
+      "mod100": 5,
+      "pct": 29.811947722919285,
+      "weights": [
+        {
+          "variant": "A",
+          "weight": 10
+        },
+        {
+          "variant": "B",
+          "weight": 20
+        },
+        {
+          "variant": "C",
+          "weight": 70
+        }
+      ],
+      "ratioPick": "B",
+      "ratioIndex": 1,
+      "classicPick": "A",
+      "classicIndex": 0
+    },
+    {
+      "key": "bob",
+      "seed": 0,
+      "hash": 2824567794,
+      "hashHex": "0xa85b7bf2",
+      "mod100": 94,
+      "pct": 65.76459375210106,
+      "weights": [
+        {
+          "variant": "A",
+          "weight": 10
+        },
+        {
+          "variant": "B",
+          "weight": 20
+        },
+        {
+          "variant": "C",
+          "weight": 70
+        }
+      ],
+      "ratioPick": "C",
+      "ratioIndex": 2,
+      "classicPick": "C",
+      "classicIndex": 2
+    },
+    {
+      "key": "tenant-acme:u42",
+      "seed": 0,
+      "hash": 493663755,
+      "hashHex": "0x1d6cb60b",
+      "mod100": 55,
+      "pct": 11.49400498252362,
+      "weights": [
+        {
+          "variant": "A",
+          "weight": 10
+        },
+        {
+          "variant": "B",
+          "weight": 20
+        },
+        {
+          "variant": "C",
+          "weight": 70
+        }
+      ],
+      "ratioPick": "B",
+      "ratioIndex": 1,
+      "classicPick": "C",
+      "classicIndex": 2
+    },
+    {
+      "key": "flagX:user-7",
+      "seed": 0,
+      "hash": 2576859745,
+      "hashHex": "0x9997c261",
+      "mod100": 45,
+      "pct": 59.997191303409636,
+      "weights": [
+        {
+          "variant": "A",
+          "weight": 10
+        },
+        {
+          "variant": "B",
+          "weight": 20
+        },
+        {
+          "variant": "C",
+          "weight": 70
+        }
+      ],
+      "ratioPick": "C",
+      "ratioIndex": 2,
+      "classicPick": "C",
+      "classicIndex": 2
+    },
+    {
+      "key": "你好世界",
+      "seed": 0,
+      "hash": 806296289,
+      "hashHex": "0x300f1ae1",
+      "mod100": 89,
+      "pct": 18.77304839435965,
+      "weights": [
+        {
+          "variant": "A",
+          "weight": 10
+        },
+        {
+          "variant": "B",
+          "weight": 20
+        },
+        {
+          "variant": "C",
+          "weight": 70
+        }
+      ],
+      "ratioPick": "B",
+      "ratioIndex": 1,
+      "classicPick": "C",
+      "classicIndex": 2
+    },
+    {
+      "key": "🎉🚀",
+      "seed": 0,
+      "hash": 153241366,
+      "hashHex": "0x09224716",
+      "mod100": 66,
+      "pct": 3.5679285880178213,
+      "weights": [
+        {
+          "variant": "A",
+          "weight": 10
+        },
+        {
+          "variant": "B",
+          "weight": 20
+        },
+        {
+          "variant": "C",
+          "weight": 70
+        }
+      ],
+      "ratioPick": "A",
+      "ratioIndex": 0,
+      "classicPick": "C",
+      "classicIndex": 2
+    },
+    {
+      "key": "client-9f8e7d6c",
+      "seed": 0,
+      "hash": 563972312,
+      "hashHex": "0x219d88d8",
+      "mod100": 12,
+      "pct": 13.131003640592098,
+      "weights": [
+        {
+          "variant": "A",
+          "weight": 10
+        },
+        {
+          "variant": "B",
+          "weight": 20
+        },
+        {
+          "variant": "C",
+          "weight": 70
+        }
+      ],
+      "ratioPick": "B",
+      "ratioIndex": 1,
+      "classicPick": "B",
+      "classicIndex": 1
+    },
+    {
+      "key": "1234567890",
+      "seed": 0,
+      "hash": 839148365,
+      "hashHex": "0x3204634d",
+      "mod100": 65,
+      "pct": 19.537945394404233,
+      "weights": [
+        {
+          "variant": "A",
+          "weight": 10
+        },
+        {
+          "variant": "B",
+          "weight": 20
+        },
+        {
+          "variant": "C",
+          "weight": 70
+        }
+      ],
+      "ratioPick": "B",
+      "ratioIndex": 1,
+      "classicPick": "C",
+      "classicIndex": 2
+    },
+    {
+      "key": "",
+      "seed": 0,
+      "hash": 0,
+      "hashHex": "0x00000000",
+      "mod100": 0,
+      "pct": 0,
+      "weights": [
+        {
+          "variant": "a",
+          "weight": 1
+        },
+        {
+          "variant": "b",
+          "weight": 2
+        },
+        {
+          "variant": "c",
+          "weight": 3
+        }
+      ],
+      "ratioPick": "a",
+      "ratioIndex": 0,
+      "classicPick": "a",
+      "classicIndex": 0
+    },
+    {
+      "key": "0",
+      "seed": 0,
+      "hash": 3530670207,
+      "hashHex": "0xd271c07f",
+      "mod100": 7,
+      "pct": 82.20482168253511,
+      "weights": [
+        {
+          "variant": "a",
+          "weight": 1
+        },
+        {
+          "variant": "b",
+          "weight": 2
+        },
+        {
+          "variant": "c",
+          "weight": 3
+        }
+      ],
+      "ratioPick": "c",
+      "ratioIndex": 2,
+      "classicPick": "a",
+      "classicIndex": 0
+    },
+    {
+      "key": "hello",
+      "seed": 0,
+      "hash": 613153351,
+      "hashHex": "0x248bfa47",
+      "mod100": 51,
+      "pct": 14.276088937185705,
+      "weights": [
+        {
+          "variant": "a",
+          "weight": 1
+        },
+        {
+          "variant": "b",
+          "weight": 2
+        },
+        {
+          "variant": "c",
+          "weight": 3
+        }
+      ],
+      "ratioPick": "a",
+      "ratioIndex": 0,
+      "classicPick": "c",
+      "classicIndex": 2
+    },
+    {
+      "key": "foo",
+      "seed": 0,
+      "hash": 4138058784,
+      "hashHex": "0xf6a5c420",
+      "mod100": 84,
+      "pct": 96.34668901562691,
+      "weights": [
+        {
+          "variant": "a",
+          "weight": 1
+        },
+        {
+          "variant": "b",
+          "weight": 2
+        },
+        {
+          "variant": "c",
+          "weight": 3
+        }
+      ],
+      "ratioPick": "c",
+      "ratioIndex": 2,
+      "classicPick": "c",
+      "classicIndex": 2
+    },
+    {
+      "key": "user-1",
+      "seed": 0,
+      "hash": 4171401059,
+      "hashHex": "0xf8a28763",
+      "mod100": 59,
+      "pct": 97.12299935054034,
+      "weights": [
+        {
+          "variant": "a",
+          "weight": 1
+        },
+        {
+          "variant": "b",
+          "weight": 2
+        },
+        {
+          "variant": "c",
+          "weight": 3
+        }
+      ],
+      "ratioPick": "c",
+      "ratioIndex": 2,
+      "classicPick": "c",
+      "classicIndex": 2
+    },
+    {
+      "key": "user-2",
+      "seed": 0,
+      "hash": 3734456267,
+      "hashHex": "0xde9747cb",
+      "mod100": 67,
+      "pct": 86.94958563428372,
+      "weights": [
+        {
+          "variant": "a",
+          "weight": 1
+        },
+        {
+          "variant": "b",
+          "weight": 2
+        },
+        {
+          "variant": "c",
+          "weight": 3
+        }
+      ],
+      "ratioPick": "c",
+      "ratioIndex": 2,
+      "classicPick": "c",
+      "classicIndex": 2
+    },
+    {
+      "key": "user-12345",
+      "seed": 0,
+      "hash": 2833417888,
+      "hashHex": "0xa8e286a0",
+      "mod100": 88,
+      "pct": 65.97065106034279,
+      "weights": [
+        {
+          "variant": "a",
+          "weight": 1
+        },
+        {
+          "variant": "b",
+          "weight": 2
+        },
+        {
+          "variant": "c",
+          "weight": 3
+        }
+      ],
+      "ratioPick": "c",
+      "ratioIndex": 2,
+      "classicPick": "c",
+      "classicIndex": 2
+    },
+    {
+      "key": "alice",
+      "seed": 0,
+      "hash": 1280413405,
+      "hashHex": "0x4c518edd",
+      "mod100": 5,
+      "pct": 29.811947722919285,
+      "weights": [
+        {
+          "variant": "a",
+          "weight": 1
+        },
+        {
+          "variant": "b",
+          "weight": 2
+        },
+        {
+          "variant": "c",
+          "weight": 3
+        }
+      ],
+      "ratioPick": "b",
+      "ratioIndex": 1,
+      "classicPick": "a",
+      "classicIndex": 0
+    },
+    {
+      "key": "bob",
+      "seed": 0,
+      "hash": 2824567794,
+      "hashHex": "0xa85b7bf2",
+      "mod100": 94,
+      "pct": 65.76459375210106,
+      "weights": [
+        {
+          "variant": "a",
+          "weight": 1
+        },
+        {
+          "variant": "b",
+          "weight": 2
+        },
+        {
+          "variant": "c",
+          "weight": 3
+        }
+      ],
+      "ratioPick": "c",
+      "ratioIndex": 2,
+      "classicPick": "c",
+      "classicIndex": 2
+    },
+    {
+      "key": "tenant-acme:u42",
+      "seed": 0,
+      "hash": 493663755,
+      "hashHex": "0x1d6cb60b",
+      "mod100": 55,
+      "pct": 11.49400498252362,
+      "weights": [
+        {
+          "variant": "a",
+          "weight": 1
+        },
+        {
+          "variant": "b",
+          "weight": 2
+        },
+        {
+          "variant": "c",
+          "weight": 3
+        }
+      ],
+      "ratioPick": "a",
+      "ratioIndex": 0,
+      "classicPick": "c",
+      "classicIndex": 2
+    },
+    {
+      "key": "flagX:user-7",
+      "seed": 0,
+      "hash": 2576859745,
+      "hashHex": "0x9997c261",
+      "mod100": 45,
+      "pct": 59.997191303409636,
+      "weights": [
+        {
+          "variant": "a",
+          "weight": 1
+        },
+        {
+          "variant": "b",
+          "weight": 2
+        },
+        {
+          "variant": "c",
+          "weight": 3
+        }
+      ],
+      "ratioPick": "c",
+      "ratioIndex": 2,
+      "classicPick": "b",
+      "classicIndex": 1
+    },
+    {
+      "key": "你好世界",
+      "seed": 0,
+      "hash": 806296289,
+      "hashHex": "0x300f1ae1",
+      "mod100": 89,
+      "pct": 18.77304839435965,
+      "weights": [
+        {
+          "variant": "a",
+          "weight": 1
+        },
+        {
+          "variant": "b",
+          "weight": 2
+        },
+        {
+          "variant": "c",
+          "weight": 3
+        }
+      ],
+      "ratioPick": "b",
+      "ratioIndex": 1,
+      "classicPick": "c",
+      "classicIndex": 2
+    },
+    {
+      "key": "🎉🚀",
+      "seed": 0,
+      "hash": 153241366,
+      "hashHex": "0x09224716",
+      "mod100": 66,
+      "pct": 3.5679285880178213,
+      "weights": [
+        {
+          "variant": "a",
+          "weight": 1
+        },
+        {
+          "variant": "b",
+          "weight": 2
+        },
+        {
+          "variant": "c",
+          "weight": 3
+        }
+      ],
+      "ratioPick": "a",
+      "ratioIndex": 0,
+      "classicPick": "c",
+      "classicIndex": 2
+    },
+    {
+      "key": "client-9f8e7d6c",
+      "seed": 0,
+      "hash": 563972312,
+      "hashHex": "0x219d88d8",
+      "mod100": 12,
+      "pct": 13.131003640592098,
+      "weights": [
+        {
+          "variant": "a",
+          "weight": 1
+        },
+        {
+          "variant": "b",
+          "weight": 2
+        },
+        {
+          "variant": "c",
+          "weight": 3
+        }
+      ],
+      "ratioPick": "a",
+      "ratioIndex": 0,
+      "classicPick": "a",
+      "classicIndex": 0
+    },
+    {
+      "key": "1234567890",
+      "seed": 0,
+      "hash": 839148365,
+      "hashHex": "0x3204634d",
+      "mod100": 65,
+      "pct": 19.537945394404233,
+      "weights": [
+        {
+          "variant": "a",
+          "weight": 1
+        },
+        {
+          "variant": "b",
+          "weight": 2
+        },
+        {
+          "variant": "c",
+          "weight": 3
+        }
+      ],
+      "ratioPick": "b",
+      "ratioIndex": 1,
+      "classicPick": "c",
+      "classicIndex": 2
+    },
+    {
+      "key": "",
+      "seed": 0,
+      "hash": 0,
+      "hashHex": "0x00000000",
+      "mod100": 0,
+      "pct": 0,
+      "weights": [
+        {
+          "variant": "v0",
+          "weight": 25
+        },
+        {
+          "variant": "v1",
+          "weight": 25
+        },
+        {
+          "variant": "v2",
+          "weight": 25
+        },
+        {
+          "variant": "v3",
+          "weight": 25
+        }
+      ],
+      "ratioPick": "v0",
+      "ratioIndex": 0,
+      "classicPick": "v0",
+      "classicIndex": 0
+    },
+    {
+      "key": "0",
+      "seed": 0,
+      "hash": 3530670207,
+      "hashHex": "0xd271c07f",
+      "mod100": 7,
+      "pct": 82.20482168253511,
+      "weights": [
+        {
+          "variant": "v0",
+          "weight": 25
+        },
+        {
+          "variant": "v1",
+          "weight": 25
+        },
+        {
+          "variant": "v2",
+          "weight": 25
+        },
+        {
+          "variant": "v3",
+          "weight": 25
+        }
+      ],
+      "ratioPick": "v3",
+      "ratioIndex": 3,
+      "classicPick": "v0",
+      "classicIndex": 0
+    },
+    {
+      "key": "hello",
+      "seed": 0,
+      "hash": 613153351,
+      "hashHex": "0x248bfa47",
+      "mod100": 51,
+      "pct": 14.276088937185705,
+      "weights": [
+        {
+          "variant": "v0",
+          "weight": 25
+        },
+        {
+          "variant": "v1",
+          "weight": 25
+        },
+        {
+          "variant": "v2",
+          "weight": 25
+        },
+        {
+          "variant": "v3",
+          "weight": 25
+        }
+      ],
+      "ratioPick": "v0",
+      "ratioIndex": 0,
+      "classicPick": "v2",
+      "classicIndex": 2
+    },
+    {
+      "key": "foo",
+      "seed": 0,
+      "hash": 4138058784,
+      "hashHex": "0xf6a5c420",
+      "mod100": 84,
+      "pct": 96.34668901562691,
+      "weights": [
+        {
+          "variant": "v0",
+          "weight": 25
+        },
+        {
+          "variant": "v1",
+          "weight": 25
+        },
+        {
+          "variant": "v2",
+          "weight": 25
+        },
+        {
+          "variant": "v3",
+          "weight": 25
+        }
+      ],
+      "ratioPick": "v3",
+      "ratioIndex": 3,
+      "classicPick": "v3",
+      "classicIndex": 3
+    },
+    {
+      "key": "user-1",
+      "seed": 0,
+      "hash": 4171401059,
+      "hashHex": "0xf8a28763",
+      "mod100": 59,
+      "pct": 97.12299935054034,
+      "weights": [
+        {
+          "variant": "v0",
+          "weight": 25
+        },
+        {
+          "variant": "v1",
+          "weight": 25
+        },
+        {
+          "variant": "v2",
+          "weight": 25
+        },
+        {
+          "variant": "v3",
+          "weight": 25
+        }
+      ],
+      "ratioPick": "v3",
+      "ratioIndex": 3,
+      "classicPick": "v2",
+      "classicIndex": 2
+    },
+    {
+      "key": "user-2",
+      "seed": 0,
+      "hash": 3734456267,
+      "hashHex": "0xde9747cb",
+      "mod100": 67,
+      "pct": 86.94958563428372,
+      "weights": [
+        {
+          "variant": "v0",
+          "weight": 25
+        },
+        {
+          "variant": "v1",
+          "weight": 25
+        },
+        {
+          "variant": "v2",
+          "weight": 25
+        },
+        {
+          "variant": "v3",
+          "weight": 25
+        }
+      ],
+      "ratioPick": "v3",
+      "ratioIndex": 3,
+      "classicPick": "v2",
+      "classicIndex": 2
+    },
+    {
+      "key": "user-12345",
+      "seed": 0,
+      "hash": 2833417888,
+      "hashHex": "0xa8e286a0",
+      "mod100": 88,
+      "pct": 65.97065106034279,
+      "weights": [
+        {
+          "variant": "v0",
+          "weight": 25
+        },
+        {
+          "variant": "v1",
+          "weight": 25
+        },
+        {
+          "variant": "v2",
+          "weight": 25
+        },
+        {
+          "variant": "v3",
+          "weight": 25
+        }
+      ],
+      "ratioPick": "v2",
+      "ratioIndex": 2,
+      "classicPick": "v3",
+      "classicIndex": 3
+    },
+    {
+      "key": "alice",
+      "seed": 0,
+      "hash": 1280413405,
+      "hashHex": "0x4c518edd",
+      "mod100": 5,
+      "pct": 29.811947722919285,
+      "weights": [
+        {
+          "variant": "v0",
+          "weight": 25
+        },
+        {
+          "variant": "v1",
+          "weight": 25
+        },
+        {
+          "variant": "v2",
+          "weight": 25
+        },
+        {
+          "variant": "v3",
+          "weight": 25
+        }
+      ],
+      "ratioPick": "v1",
+      "ratioIndex": 1,
+      "classicPick": "v0",
+      "classicIndex": 0
+    },
+    {
+      "key": "bob",
+      "seed": 0,
+      "hash": 2824567794,
+      "hashHex": "0xa85b7bf2",
+      "mod100": 94,
+      "pct": 65.76459375210106,
+      "weights": [
+        {
+          "variant": "v0",
+          "weight": 25
+        },
+        {
+          "variant": "v1",
+          "weight": 25
+        },
+        {
+          "variant": "v2",
+          "weight": 25
+        },
+        {
+          "variant": "v3",
+          "weight": 25
+        }
+      ],
+      "ratioPick": "v2",
+      "ratioIndex": 2,
+      "classicPick": "v3",
+      "classicIndex": 3
+    },
+    {
+      "key": "tenant-acme:u42",
+      "seed": 0,
+      "hash": 493663755,
+      "hashHex": "0x1d6cb60b",
+      "mod100": 55,
+      "pct": 11.49400498252362,
+      "weights": [
+        {
+          "variant": "v0",
+          "weight": 25
+        },
+        {
+          "variant": "v1",
+          "weight": 25
+        },
+        {
+          "variant": "v2",
+          "weight": 25
+        },
+        {
+          "variant": "v3",
+          "weight": 25
+        }
+      ],
+      "ratioPick": "v0",
+      "ratioIndex": 0,
+      "classicPick": "v2",
+      "classicIndex": 2
+    },
+    {
+      "key": "flagX:user-7",
+      "seed": 0,
+      "hash": 2576859745,
+      "hashHex": "0x9997c261",
+      "mod100": 45,
+      "pct": 59.997191303409636,
+      "weights": [
+        {
+          "variant": "v0",
+          "weight": 25
+        },
+        {
+          "variant": "v1",
+          "weight": 25
+        },
+        {
+          "variant": "v2",
+          "weight": 25
+        },
+        {
+          "variant": "v3",
+          "weight": 25
+        }
+      ],
+      "ratioPick": "v2",
+      "ratioIndex": 2,
+      "classicPick": "v1",
+      "classicIndex": 1
+    },
+    {
+      "key": "你好世界",
+      "seed": 0,
+      "hash": 806296289,
+      "hashHex": "0x300f1ae1",
+      "mod100": 89,
+      "pct": 18.77304839435965,
+      "weights": [
+        {
+          "variant": "v0",
+          "weight": 25
+        },
+        {
+          "variant": "v1",
+          "weight": 25
+        },
+        {
+          "variant": "v2",
+          "weight": 25
+        },
+        {
+          "variant": "v3",
+          "weight": 25
+        }
+      ],
+      "ratioPick": "v0",
+      "ratioIndex": 0,
+      "classicPick": "v3",
+      "classicIndex": 3
+    },
+    {
+      "key": "🎉🚀",
+      "seed": 0,
+      "hash": 153241366,
+      "hashHex": "0x09224716",
+      "mod100": 66,
+      "pct": 3.5679285880178213,
+      "weights": [
+        {
+          "variant": "v0",
+          "weight": 25
+        },
+        {
+          "variant": "v1",
+          "weight": 25
+        },
+        {
+          "variant": "v2",
+          "weight": 25
+        },
+        {
+          "variant": "v3",
+          "weight": 25
+        }
+      ],
+      "ratioPick": "v0",
+      "ratioIndex": 0,
+      "classicPick": "v2",
+      "classicIndex": 2
+    },
+    {
+      "key": "client-9f8e7d6c",
+      "seed": 0,
+      "hash": 563972312,
+      "hashHex": "0x219d88d8",
+      "mod100": 12,
+      "pct": 13.131003640592098,
+      "weights": [
+        {
+          "variant": "v0",
+          "weight": 25
+        },
+        {
+          "variant": "v1",
+          "weight": 25
+        },
+        {
+          "variant": "v2",
+          "weight": 25
+        },
+        {
+          "variant": "v3",
+          "weight": 25
+        }
+      ],
+      "ratioPick": "v0",
+      "ratioIndex": 0,
+      "classicPick": "v0",
+      "classicIndex": 0
+    },
+    {
+      "key": "1234567890",
+      "seed": 0,
+      "hash": 839148365,
+      "hashHex": "0x3204634d",
+      "mod100": 65,
+      "pct": 19.537945394404233,
+      "weights": [
+        {
+          "variant": "v0",
+          "weight": 25
+        },
+        {
+          "variant": "v1",
+          "weight": 25
+        },
+        {
+          "variant": "v2",
+          "weight": 25
+        },
+        {
+          "variant": "v3",
+          "weight": 25
+        }
+      ],
+      "ratioPick": "v0",
+      "ratioIndex": 0,
+      "classicPick": "v2",
+      "classicIndex": 2
+    },
+    {
+      "key": "",
+      "seed": 0,
+      "hash": 0,
+      "hashHex": "0x00000000",
+      "mod100": 0,
+      "pct": 0,
+      "weights": [
+        {
+          "variant": "canary",
+          "weight": 5
+        },
+        {
+          "variant": "stable",
+          "weight": 95
+        }
+      ],
+      "ratioPick": "canary",
+      "ratioIndex": 0,
+      "classicPick": "canary",
+      "classicIndex": 0
+    },
+    {
+      "key": "0",
+      "seed": 0,
+      "hash": 3530670207,
+      "hashHex": "0xd271c07f",
+      "mod100": 7,
+      "pct": 82.20482168253511,
+      "weights": [
+        {
+          "variant": "canary",
+          "weight": 5
+        },
+        {
+          "variant": "stable",
+          "weight": 95
+        }
+      ],
+      "ratioPick": "stable",
+      "ratioIndex": 1,
+      "classicPick": "stable",
+      "classicIndex": 1
+    },
+    {
+      "key": "hello",
+      "seed": 0,
+      "hash": 613153351,
+      "hashHex": "0x248bfa47",
+      "mod100": 51,
+      "pct": 14.276088937185705,
+      "weights": [
+        {
+          "variant": "canary",
+          "weight": 5
+        },
+        {
+          "variant": "stable",
+          "weight": 95
+        }
+      ],
+      "ratioPick": "stable",
+      "ratioIndex": 1,
+      "classicPick": "stable",
+      "classicIndex": 1
+    },
+    {
+      "key": "foo",
+      "seed": 0,
+      "hash": 4138058784,
+      "hashHex": "0xf6a5c420",
+      "mod100": 84,
+      "pct": 96.34668901562691,
+      "weights": [
+        {
+          "variant": "canary",
+          "weight": 5
+        },
+        {
+          "variant": "stable",
+          "weight": 95
+        }
+      ],
+      "ratioPick": "stable",
+      "ratioIndex": 1,
+      "classicPick": "stable",
+      "classicIndex": 1
+    },
+    {
+      "key": "user-1",
+      "seed": 0,
+      "hash": 4171401059,
+      "hashHex": "0xf8a28763",
+      "mod100": 59,
+      "pct": 97.12299935054034,
+      "weights": [
+        {
+          "variant": "canary",
+          "weight": 5
+        },
+        {
+          "variant": "stable",
+          "weight": 95
+        }
+      ],
+      "ratioPick": "stable",
+      "ratioIndex": 1,
+      "classicPick": "stable",
+      "classicIndex": 1
+    },
+    {
+      "key": "user-2",
+      "seed": 0,
+      "hash": 3734456267,
+      "hashHex": "0xde9747cb",
+      "mod100": 67,
+      "pct": 86.94958563428372,
+      "weights": [
+        {
+          "variant": "canary",
+          "weight": 5
+        },
+        {
+          "variant": "stable",
+          "weight": 95
+        }
+      ],
+      "ratioPick": "stable",
+      "ratioIndex": 1,
+      "classicPick": "stable",
+      "classicIndex": 1
+    },
+    {
+      "key": "user-12345",
+      "seed": 0,
+      "hash": 2833417888,
+      "hashHex": "0xa8e286a0",
+      "mod100": 88,
+      "pct": 65.97065106034279,
+      "weights": [
+        {
+          "variant": "canary",
+          "weight": 5
+        },
+        {
+          "variant": "stable",
+          "weight": 95
+        }
+      ],
+      "ratioPick": "stable",
+      "ratioIndex": 1,
+      "classicPick": "stable",
+      "classicIndex": 1
+    },
+    {
+      "key": "alice",
+      "seed": 0,
+      "hash": 1280413405,
+      "hashHex": "0x4c518edd",
+      "mod100": 5,
+      "pct": 29.811947722919285,
+      "weights": [
+        {
+          "variant": "canary",
+          "weight": 5
+        },
+        {
+          "variant": "stable",
+          "weight": 95
+        }
+      ],
+      "ratioPick": "stable",
+      "ratioIndex": 1,
+      "classicPick": "stable",
+      "classicIndex": 1
+    },
+    {
+      "key": "bob",
+      "seed": 0,
+      "hash": 2824567794,
+      "hashHex": "0xa85b7bf2",
+      "mod100": 94,
+      "pct": 65.76459375210106,
+      "weights": [
+        {
+          "variant": "canary",
+          "weight": 5
+        },
+        {
+          "variant": "stable",
+          "weight": 95
+        }
+      ],
+      "ratioPick": "stable",
+      "ratioIndex": 1,
+      "classicPick": "stable",
+      "classicIndex": 1
+    },
+    {
+      "key": "tenant-acme:u42",
+      "seed": 0,
+      "hash": 493663755,
+      "hashHex": "0x1d6cb60b",
+      "mod100": 55,
+      "pct": 11.49400498252362,
+      "weights": [
+        {
+          "variant": "canary",
+          "weight": 5
+        },
+        {
+          "variant": "stable",
+          "weight": 95
+        }
+      ],
+      "ratioPick": "stable",
+      "ratioIndex": 1,
+      "classicPick": "stable",
+      "classicIndex": 1
+    },
+    {
+      "key": "flagX:user-7",
+      "seed": 0,
+      "hash": 2576859745,
+      "hashHex": "0x9997c261",
+      "mod100": 45,
+      "pct": 59.997191303409636,
+      "weights": [
+        {
+          "variant": "canary",
+          "weight": 5
+        },
+        {
+          "variant": "stable",
+          "weight": 95
+        }
+      ],
+      "ratioPick": "stable",
+      "ratioIndex": 1,
+      "classicPick": "stable",
+      "classicIndex": 1
+    },
+    {
+      "key": "你好世界",
+      "seed": 0,
+      "hash": 806296289,
+      "hashHex": "0x300f1ae1",
+      "mod100": 89,
+      "pct": 18.77304839435965,
+      "weights": [
+        {
+          "variant": "canary",
+          "weight": 5
+        },
+        {
+          "variant": "stable",
+          "weight": 95
+        }
+      ],
+      "ratioPick": "stable",
+      "ratioIndex": 1,
+      "classicPick": "stable",
+      "classicIndex": 1
+    },
+    {
+      "key": "🎉🚀",
+      "seed": 0,
+      "hash": 153241366,
+      "hashHex": "0x09224716",
+      "mod100": 66,
+      "pct": 3.5679285880178213,
+      "weights": [
+        {
+          "variant": "canary",
+          "weight": 5
+        },
+        {
+          "variant": "stable",
+          "weight": 95
+        }
+      ],
+      "ratioPick": "canary",
+      "ratioIndex": 0,
+      "classicPick": "stable",
+      "classicIndex": 1
+    },
+    {
+      "key": "client-9f8e7d6c",
+      "seed": 0,
+      "hash": 563972312,
+      "hashHex": "0x219d88d8",
+      "mod100": 12,
+      "pct": 13.131003640592098,
+      "weights": [
+        {
+          "variant": "canary",
+          "weight": 5
+        },
+        {
+          "variant": "stable",
+          "weight": 95
+        }
+      ],
+      "ratioPick": "stable",
+      "ratioIndex": 1,
+      "classicPick": "stable",
+      "classicIndex": 1
+    },
+    {
+      "key": "1234567890",
+      "seed": 0,
+      "hash": 839148365,
+      "hashHex": "0x3204634d",
+      "mod100": 65,
+      "pct": 19.537945394404233,
+      "weights": [
+        {
+          "variant": "canary",
+          "weight": 5
+        },
+        {
+          "variant": "stable",
+          "weight": 95
+        }
+      ],
+      "ratioPick": "stable",
+      "ratioIndex": 1,
+      "classicPick": "stable",
+      "classicIndex": 1
+    },
+    {
+      "key": "",
+      "seed": 0,
+      "hash": 0,
+      "hashHex": "0x00000000",
+      "mod100": 0,
+      "pct": 0,
+      "weights": [
+        {
+          "variant": "one",
+          "weight": 1
+        },
+        {
+          "variant": "ninety-nine",
+          "weight": 99
+        }
+      ],
+      "ratioPick": "one",
+      "ratioIndex": 0,
+      "classicPick": "one",
+      "classicIndex": 0
+    },
+    {
+      "key": "0",
+      "seed": 0,
+      "hash": 3530670207,
+      "hashHex": "0xd271c07f",
+      "mod100": 7,
+      "pct": 82.20482168253511,
+      "weights": [
+        {
+          "variant": "one",
+          "weight": 1
+        },
+        {
+          "variant": "ninety-nine",
+          "weight": 99
+        }
+      ],
+      "ratioPick": "ninety-nine",
+      "ratioIndex": 1,
+      "classicPick": "ninety-nine",
+      "classicIndex": 1
+    },
+    {
+      "key": "hello",
+      "seed": 0,
+      "hash": 613153351,
+      "hashHex": "0x248bfa47",
+      "mod100": 51,
+      "pct": 14.276088937185705,
+      "weights": [
+        {
+          "variant": "one",
+          "weight": 1
+        },
+        {
+          "variant": "ninety-nine",
+          "weight": 99
+        }
+      ],
+      "ratioPick": "ninety-nine",
+      "ratioIndex": 1,
+      "classicPick": "ninety-nine",
+      "classicIndex": 1
+    },
+    {
+      "key": "foo",
+      "seed": 0,
+      "hash": 4138058784,
+      "hashHex": "0xf6a5c420",
+      "mod100": 84,
+      "pct": 96.34668901562691,
+      "weights": [
+        {
+          "variant": "one",
+          "weight": 1
+        },
+        {
+          "variant": "ninety-nine",
+          "weight": 99
+        }
+      ],
+      "ratioPick": "ninety-nine",
+      "ratioIndex": 1,
+      "classicPick": "ninety-nine",
+      "classicIndex": 1
+    },
+    {
+      "key": "user-1",
+      "seed": 0,
+      "hash": 4171401059,
+      "hashHex": "0xf8a28763",
+      "mod100": 59,
+      "pct": 97.12299935054034,
+      "weights": [
+        {
+          "variant": "one",
+          "weight": 1
+        },
+        {
+          "variant": "ninety-nine",
+          "weight": 99
+        }
+      ],
+      "ratioPick": "ninety-nine",
+      "ratioIndex": 1,
+      "classicPick": "ninety-nine",
+      "classicIndex": 1
+    },
+    {
+      "key": "user-2",
+      "seed": 0,
+      "hash": 3734456267,
+      "hashHex": "0xde9747cb",
+      "mod100": 67,
+      "pct": 86.94958563428372,
+      "weights": [
+        {
+          "variant": "one",
+          "weight": 1
+        },
+        {
+          "variant": "ninety-nine",
+          "weight": 99
+        }
+      ],
+      "ratioPick": "ninety-nine",
+      "ratioIndex": 1,
+      "classicPick": "ninety-nine",
+      "classicIndex": 1
+    },
+    {
+      "key": "user-12345",
+      "seed": 0,
+      "hash": 2833417888,
+      "hashHex": "0xa8e286a0",
+      "mod100": 88,
+      "pct": 65.97065106034279,
+      "weights": [
+        {
+          "variant": "one",
+          "weight": 1
+        },
+        {
+          "variant": "ninety-nine",
+          "weight": 99
+        }
+      ],
+      "ratioPick": "ninety-nine",
+      "ratioIndex": 1,
+      "classicPick": "ninety-nine",
+      "classicIndex": 1
+    },
+    {
+      "key": "alice",
+      "seed": 0,
+      "hash": 1280413405,
+      "hashHex": "0x4c518edd",
+      "mod100": 5,
+      "pct": 29.811947722919285,
+      "weights": [
+        {
+          "variant": "one",
+          "weight": 1
+        },
+        {
+          "variant": "ninety-nine",
+          "weight": 99
+        }
+      ],
+      "ratioPick": "ninety-nine",
+      "ratioIndex": 1,
+      "classicPick": "ninety-nine",
+      "classicIndex": 1
+    },
+    {
+      "key": "bob",
+      "seed": 0,
+      "hash": 2824567794,
+      "hashHex": "0xa85b7bf2",
+      "mod100": 94,
+      "pct": 65.76459375210106,
+      "weights": [
+        {
+          "variant": "one",
+          "weight": 1
+        },
+        {
+          "variant": "ninety-nine",
+          "weight": 99
+        }
+      ],
+      "ratioPick": "ninety-nine",
+      "ratioIndex": 1,
+      "classicPick": "ninety-nine",
+      "classicIndex": 1
+    },
+    {
+      "key": "tenant-acme:u42",
+      "seed": 0,
+      "hash": 493663755,
+      "hashHex": "0x1d6cb60b",
+      "mod100": 55,
+      "pct": 11.49400498252362,
+      "weights": [
+        {
+          "variant": "one",
+          "weight": 1
+        },
+        {
+          "variant": "ninety-nine",
+          "weight": 99
+        }
+      ],
+      "ratioPick": "ninety-nine",
+      "ratioIndex": 1,
+      "classicPick": "ninety-nine",
+      "classicIndex": 1
+    },
+    {
+      "key": "flagX:user-7",
+      "seed": 0,
+      "hash": 2576859745,
+      "hashHex": "0x9997c261",
+      "mod100": 45,
+      "pct": 59.997191303409636,
+      "weights": [
+        {
+          "variant": "one",
+          "weight": 1
+        },
+        {
+          "variant": "ninety-nine",
+          "weight": 99
+        }
+      ],
+      "ratioPick": "ninety-nine",
+      "ratioIndex": 1,
+      "classicPick": "ninety-nine",
+      "classicIndex": 1
+    },
+    {
+      "key": "你好世界",
+      "seed": 0,
+      "hash": 806296289,
+      "hashHex": "0x300f1ae1",
+      "mod100": 89,
+      "pct": 18.77304839435965,
+      "weights": [
+        {
+          "variant": "one",
+          "weight": 1
+        },
+        {
+          "variant": "ninety-nine",
+          "weight": 99
+        }
+      ],
+      "ratioPick": "ninety-nine",
+      "ratioIndex": 1,
+      "classicPick": "ninety-nine",
+      "classicIndex": 1
+    },
+    {
+      "key": "🎉🚀",
+      "seed": 0,
+      "hash": 153241366,
+      "hashHex": "0x09224716",
+      "mod100": 66,
+      "pct": 3.5679285880178213,
+      "weights": [
+        {
+          "variant": "one",
+          "weight": 1
+        },
+        {
+          "variant": "ninety-nine",
+          "weight": 99
+        }
+      ],
+      "ratioPick": "ninety-nine",
+      "ratioIndex": 1,
+      "classicPick": "ninety-nine",
+      "classicIndex": 1
+    },
+    {
+      "key": "client-9f8e7d6c",
+      "seed": 0,
+      "hash": 563972312,
+      "hashHex": "0x219d88d8",
+      "mod100": 12,
+      "pct": 13.131003640592098,
+      "weights": [
+        {
+          "variant": "one",
+          "weight": 1
+        },
+        {
+          "variant": "ninety-nine",
+          "weight": 99
+        }
+      ],
+      "ratioPick": "ninety-nine",
+      "ratioIndex": 1,
+      "classicPick": "ninety-nine",
+      "classicIndex": 1
+    },
+    {
+      "key": "1234567890",
+      "seed": 0,
+      "hash": 839148365,
+      "hashHex": "0x3204634d",
+      "mod100": 65,
+      "pct": 19.537945394404233,
+      "weights": [
+        {
+          "variant": "one",
+          "weight": 1
+        },
+        {
+          "variant": "ninety-nine",
+          "weight": 99
+        }
+      ],
+      "ratioPick": "ninety-nine",
+      "ratioIndex": 1,
+      "classicPick": "ninety-nine",
+      "classicIndex": 1
+    },
+    {
+      "key": "",
+      "seed": 0,
+      "hash": 0,
+      "hashHex": "0x00000000",
+      "mod100": 0,
+      "pct": 0,
+      "weights": [
+        {
+          "variant": "off",
+          "weight": 0
+        },
+        {
+          "variant": "on",
+          "weight": 100
+        }
+      ],
+      "ratioPick": "on",
+      "ratioIndex": 1,
+      "classicPick": "on",
+      "classicIndex": 1
+    },
+    {
+      "key": "0",
+      "seed": 0,
+      "hash": 3530670207,
+      "hashHex": "0xd271c07f",
+      "mod100": 7,
+      "pct": 82.20482168253511,
+      "weights": [
+        {
+          "variant": "off",
+          "weight": 0
+        },
+        {
+          "variant": "on",
+          "weight": 100
+        }
+      ],
+      "ratioPick": "on",
+      "ratioIndex": 1,
+      "classicPick": "on",
+      "classicIndex": 1
+    },
+    {
+      "key": "hello",
+      "seed": 0,
+      "hash": 613153351,
+      "hashHex": "0x248bfa47",
+      "mod100": 51,
+      "pct": 14.276088937185705,
+      "weights": [
+        {
+          "variant": "off",
+          "weight": 0
+        },
+        {
+          "variant": "on",
+          "weight": 100
+        }
+      ],
+      "ratioPick": "on",
+      "ratioIndex": 1,
+      "classicPick": "on",
+      "classicIndex": 1
+    },
+    {
+      "key": "foo",
+      "seed": 0,
+      "hash": 4138058784,
+      "hashHex": "0xf6a5c420",
+      "mod100": 84,
+      "pct": 96.34668901562691,
+      "weights": [
+        {
+          "variant": "off",
+          "weight": 0
+        },
+        {
+          "variant": "on",
+          "weight": 100
+        }
+      ],
+      "ratioPick": "on",
+      "ratioIndex": 1,
+      "classicPick": "on",
+      "classicIndex": 1
+    },
+    {
+      "key": "user-1",
+      "seed": 0,
+      "hash": 4171401059,
+      "hashHex": "0xf8a28763",
+      "mod100": 59,
+      "pct": 97.12299935054034,
+      "weights": [
+        {
+          "variant": "off",
+          "weight": 0
+        },
+        {
+          "variant": "on",
+          "weight": 100
+        }
+      ],
+      "ratioPick": "on",
+      "ratioIndex": 1,
+      "classicPick": "on",
+      "classicIndex": 1
+    },
+    {
+      "key": "user-2",
+      "seed": 0,
+      "hash": 3734456267,
+      "hashHex": "0xde9747cb",
+      "mod100": 67,
+      "pct": 86.94958563428372,
+      "weights": [
+        {
+          "variant": "off",
+          "weight": 0
+        },
+        {
+          "variant": "on",
+          "weight": 100
+        }
+      ],
+      "ratioPick": "on",
+      "ratioIndex": 1,
+      "classicPick": "on",
+      "classicIndex": 1
+    },
+    {
+      "key": "user-12345",
+      "seed": 0,
+      "hash": 2833417888,
+      "hashHex": "0xa8e286a0",
+      "mod100": 88,
+      "pct": 65.97065106034279,
+      "weights": [
+        {
+          "variant": "off",
+          "weight": 0
+        },
+        {
+          "variant": "on",
+          "weight": 100
+        }
+      ],
+      "ratioPick": "on",
+      "ratioIndex": 1,
+      "classicPick": "on",
+      "classicIndex": 1
+    },
+    {
+      "key": "alice",
+      "seed": 0,
+      "hash": 1280413405,
+      "hashHex": "0x4c518edd",
+      "mod100": 5,
+      "pct": 29.811947722919285,
+      "weights": [
+        {
+          "variant": "off",
+          "weight": 0
+        },
+        {
+          "variant": "on",
+          "weight": 100
+        }
+      ],
+      "ratioPick": "on",
+      "ratioIndex": 1,
+      "classicPick": "on",
+      "classicIndex": 1
+    },
+    {
+      "key": "bob",
+      "seed": 0,
+      "hash": 2824567794,
+      "hashHex": "0xa85b7bf2",
+      "mod100": 94,
+      "pct": 65.76459375210106,
+      "weights": [
+        {
+          "variant": "off",
+          "weight": 0
+        },
+        {
+          "variant": "on",
+          "weight": 100
+        }
+      ],
+      "ratioPick": "on",
+      "ratioIndex": 1,
+      "classicPick": "on",
+      "classicIndex": 1
+    },
+    {
+      "key": "tenant-acme:u42",
+      "seed": 0,
+      "hash": 493663755,
+      "hashHex": "0x1d6cb60b",
+      "mod100": 55,
+      "pct": 11.49400498252362,
+      "weights": [
+        {
+          "variant": "off",
+          "weight": 0
+        },
+        {
+          "variant": "on",
+          "weight": 100
+        }
+      ],
+      "ratioPick": "on",
+      "ratioIndex": 1,
+      "classicPick": "on",
+      "classicIndex": 1
+    },
+    {
+      "key": "flagX:user-7",
+      "seed": 0,
+      "hash": 2576859745,
+      "hashHex": "0x9997c261",
+      "mod100": 45,
+      "pct": 59.997191303409636,
+      "weights": [
+        {
+          "variant": "off",
+          "weight": 0
+        },
+        {
+          "variant": "on",
+          "weight": 100
+        }
+      ],
+      "ratioPick": "on",
+      "ratioIndex": 1,
+      "classicPick": "on",
+      "classicIndex": 1
+    },
+    {
+      "key": "你好世界",
+      "seed": 0,
+      "hash": 806296289,
+      "hashHex": "0x300f1ae1",
+      "mod100": 89,
+      "pct": 18.77304839435965,
+      "weights": [
+        {
+          "variant": "off",
+          "weight": 0
+        },
+        {
+          "variant": "on",
+          "weight": 100
+        }
+      ],
+      "ratioPick": "on",
+      "ratioIndex": 1,
+      "classicPick": "on",
+      "classicIndex": 1
+    },
+    {
+      "key": "🎉🚀",
+      "seed": 0,
+      "hash": 153241366,
+      "hashHex": "0x09224716",
+      "mod100": 66,
+      "pct": 3.5679285880178213,
+      "weights": [
+        {
+          "variant": "off",
+          "weight": 0
+        },
+        {
+          "variant": "on",
+          "weight": 100
+        }
+      ],
+      "ratioPick": "on",
+      "ratioIndex": 1,
+      "classicPick": "on",
+      "classicIndex": 1
+    },
+    {
+      "key": "client-9f8e7d6c",
+      "seed": 0,
+      "hash": 563972312,
+      "hashHex": "0x219d88d8",
+      "mod100": 12,
+      "pct": 13.131003640592098,
+      "weights": [
+        {
+          "variant": "off",
+          "weight": 0
+        },
+        {
+          "variant": "on",
+          "weight": 100
+        }
+      ],
+      "ratioPick": "on",
+      "ratioIndex": 1,
+      "classicPick": "on",
+      "classicIndex": 1
+    },
+    {
+      "key": "1234567890",
+      "seed": 0,
+      "hash": 839148365,
+      "hashHex": "0x3204634d",
+      "mod100": 65,
+      "pct": 19.537945394404233,
+      "weights": [
+        {
+          "variant": "off",
+          "weight": 0
+        },
+        {
+          "variant": "on",
+          "weight": 100
+        }
+      ],
+      "ratioPick": "on",
+      "ratioIndex": 1,
+      "classicPick": "on",
+      "classicIndex": 1
+    }
+  ],
+  "hashVectors": [
+    {
+      "input": "",
+      "seed": 0,
+      "hex": "0x00000000",
+      "dec": 0
+    },
+    {
+      "input": "2",
+      "seed": 0,
+      "hex": "0x0129e217",
+      "dec": 19522071
+    },
+    {
+      "input": "1.2.3-beta.1+build.42",
+      "seed": 0,
+      "hex": "0x02aff755",
+      "dec": 45086549
+    },
+    {
+      "input": "aaaaaaaaaaaaaaaaaaaaaa",
+      "seed": 0,
+      "hex": "0x084acf93",
+      "dec": 139120531
+    },
+    {
+      "input": "aaaaaaaaaaaaaaaaaaaaaaaa",
+      "seed": 0,
+      "hex": "0x08d5ff58",
+      "dec": 148242264
+    },
+    {
+      "input": "🎉🚀",
+      "seed": 0,
+      "hex": "0x09224716",
+      "dec": 153241366
+    },
+    {
+      "input": "3",
+      "seed": 0,
+      "hex": "0x0fc7a1b4",
+      "dec": 264741300
+    },
+    {
+      "input": "Hello, World!",
+      "seed": 0,
+      "hex": "0x2352d5c7",
+      "dec": 592631239
+    },
+    {
+      "input": "café",
+      "seed": 0,
+      "hex": "0x241c0f08",
+      "dec": 605818632
+    },
+    {
+      "input": "hello",
+      "seed": 0,
+      "hex": "0x248bfa47",
+      "dec": 613153351
+    },
+    {
+      "input": "你好世界",
+      "seed": 0,
+      "hex": "0x300f1ae1",
+      "dec": 806296289
+    },
+    {
+      "input": "aa",
+      "seed": 0,
+      "hex": "0x371091a9",
+      "dec": 923832745
+    },
+    {
+      "input": "naïve",
+      "seed": 0,
+      "hex": "0x3b2885d5",
+      "dec": 992511445
+    },
+    {
+      "input": "a",
+      "seed": 0,
+      "hex": "0x3c2569b2",
+      "dec": 1009084850
+    },
+    {
+      "input": "a",
+      "seed": 0,
+      "hex": "0x3c2569b2",
+      "dec": 1009084850
+    },
+    {
+      "input": "bar",
+      "seed": 0,
+      "hex": "0x450e998d",
+      "dec": 1158584717
+    },
+    {
+      "input": "aaaaaaaaaaaa",
+      "seed": 0,
+      "hex": "0x4c29c6ea",
+      "dec": 1277806314
+    },
+    {
+      "input": "targetingKey",
+      "seed": 0,
+      "hex": "0x4f1d2caa",
+      "dec": 1327312042
+    },
+    {
+      "input": "aaaaaaaaaaaaa",
+      "seed": 0,
+      "hex": "0x526623a4",
+      "dec": 1382425508
+    },
+    {
+      "input": "aaaaaaa",
+      "seed": 0,
+      "hex": "0x594308bc",
+      "dec": 1497565372
+    },
+    {
+      "input": "hello",
+      "seed": 2538058380,
+      "hex": "0x5d7f56e8",
+      "dec": 1568626408
+    },
+    {
+      "input": "aaaaaaaaaaaaaaaaaaaaa",
+      "seed": 0,
+      "hex": "0x67388b55",
+      "dec": 1731758933
+    },
+    {
+      "input": "aaaaaa",
+      "seed": 0,
+      "hex": "0x67800f11",
+      "dec": 1736445713
+    },
+    {
+      "input": "aaaaaaaaaaaaaaaaaaa",
+      "seed": 0,
+      "hex": "0x787e8bfd",
+      "dec": 2021559293
+    },
+    {
+      "input": "aaaa",
+      "seed": 0,
+      "hex": "0x7eeed987",
+      "dec": 2129582471
+    },
+    {
+      "input": "aaaaaaaaaaaaaaaaa",
+      "seed": 0,
+      "hex": "0x7f03cc0d",
+      "dec": 2130955277
+    },
+    {
+      "input": "aaaaaaaaaaa",
+      "seed": 0,
+      "hex": "0x8347b1b9",
+      "dec": 2202513849
+    },
+    {
+      "input": "1",
+      "seed": 0,
+      "hex": "0x9416ac93",
+      "dec": 2484513939
+    },
+    {
+      "input": "b",
+      "seed": 0,
+      "hex": "0x95de7e03",
+      "dec": 2514386435
+    },
+    {
+      "input": "aaaaaaaaa",
+      "seed": 0,
+      "hex": "0xa267d6a9",
+      "dec": 2724714153
+    },
+    {
+      "input": "user-12345",
+      "seed": 0,
+      "hex": "0xa8e286a0",
+      "dec": 2833417888
+    },
+    {
+      "input": "aaa",
+      "seed": 0,
+      "hex": "0xb4d05fb7",
+      "dec": 3033554871
+    },
+    {
+      "input": "aaaaaaaaaaaaaaa",
+      "seed": 0,
+      "hex": "0xb66bb067",
+      "dec": 3060510823
+    },
+    {
+      "input": "aaaaaaaaaa",
+      "seed": 0,
+      "hex": "0xc17fbcf6",
+      "dec": 3246374134
+    },
+    {
+      "input": "v1.2.3",
+      "seed": 0,
+      "hex": "0xcce060b5",
+      "dec": 3437256885
+    },
+    {
+      "input": "aaaaaaaaaaaaaaaaaa",
+      "seed": 0,
+      "hex": "0xcd05c575",
+      "dec": 3439707509
+    },
+    {
+      "input": "aaaaaaaaaaaaaaaaaaaa",
+      "seed": 0,
+      "hex": "0xce03b111",
+      "dec": 3456348433
+    },
+    {
+      "input": "0",
+      "seed": 0,
+      "hex": "0xd271c07f",
+      "dec": 3530670207
+    },
+    {
+      "input": "aaaaaaaa",
+      "seed": 0,
+      "hex": "0xda54136f",
+      "dec": 3662943087
+    },
+    {
+      "input": "c",
+      "seed": 0,
+      "hex": "0xe132d65f",
+      "dec": 3778205279
+    },
+    {
+      "input": "aaaaaaaaaaaaaa",
+      "seed": 0,
+      "hex": "0xe2bb57e6",
+      "dec": 3803928550
+    },
+    {
+      "input": "tenant-acme",
+      "seed": 0,
+      "hex": "0xe7c54150",
+      "dec": 3888464208
+    },
+    {
+      "input": "aaaaa",
+      "seed": 0,
+      "hex": "0xe9ca302b",
+      "dec": 3922341931
+    },
+    {
+      "input": "aaaaaaaaaaaaaaaaaaaaaaa",
+      "seed": 0,
+      "hex": "0xeaf765eb",
+      "dec": 3942082027
+    },
+    {
+      "input": "",
+      "seed": 2538058380,
+      "hex": "0xebb6c228",
+      "dec": 3954623016
+    },
+    {
+      "input": "baz",
+      "seed": 0,
+      "hex": "0xf1686cea",
+      "dec": 4050152682
+    },
+    {
+      "input": "foo",
+      "seed": 0,
+      "hex": "0xf6a5c420",
+      "dec": 4138058784
+    },
+    {
+      "input": "aaaaaaaaaaaaaaaa",
+      "seed": 0,
+      "hex": "0xf99427eb",
+      "dec": 4187236331
+    }
+  ]
+}
