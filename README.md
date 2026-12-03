@@ -1,0 +1,1 @@
+智能变电站保护测控装置在解析 IEC 61850-8-1 GOOSE 报文时，需结合 IEC 62351-6 扩展认证机制，为站控层网关实现可嵌入的 C++17 报文安全组件。核心防护在于对 ASN.1 BER 编码的 goosePdu 与 ExtendedPDU 执行严格定长 TLV 边界及规范化约束，核对 Reserved1/Reserved2 扩展长度、KeyID、TimeOfCurrentKey、TimeToNextKey、InitializationVector 与 SecurityAlgorithm 配置，并结合状态号和顺序号（stNum/sqNum）跃迁逻辑与扩展尾部 GMAC/HMAC 认证标签阻断延迟重放及伪造跳闸指令。交付物包含零外部依赖的 C++17 源码、构建配置及覆盖合法状态递增与认证异常的单元测试。
