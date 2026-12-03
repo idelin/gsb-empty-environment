@@ -1,0 +1,6 @@
+/build/
+/build-*/
+*.o
+*.obj
+*.tmp
+debug_*.cpp
