@@ -1,0 +1,7 @@
+build/
+build-*/
+cmake-build-*/
+*.o
+*.obj
+pace_tests
+compile_commands.json
