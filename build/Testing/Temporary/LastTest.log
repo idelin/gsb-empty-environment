@@ -1,0 +1,20 @@
+Start testing: Dec 04 01:59 CST
+----------------------------------------------------------
+1/1 Testing: int4_group_quant_tests
+1/1 Test: int4_group_quant_tests
+Command: "/home/delin/.local/share/gsb-workbench/pointwise-202611/formal-infrastructure-20261204/uid-47614/workspace/build/test_int4_group_quant"
+Directory: /home/delin/.local/share/gsb-workbench/pointwise-202611/formal-infrastructure-20261204/uid-47614/workspace/build
+"int4_group_quant_tests" start time: Dec 04 01:59 CST
+Output:
+----------------------------------------------------------
+checks: 2138075, failures: 0
+ALL INT4 GROUP-QUANT TESTS PASSED
+<end of output>
+Test time =   0.44 sec
+----------------------------------------------------------
+Test Passed.
+"int4_group_quant_tests" end time: Dec 04 02:00 CST
+"int4_group_quant_tests" time elapsed: 00:00:00
+----------------------------------------------------------
+
+End testing: Dec 04 02:00 CST
