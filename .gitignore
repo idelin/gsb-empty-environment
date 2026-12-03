@@ -1,0 +1,4 @@
+/build*/
+/fb_verify_tests
+/fb_verify_tests_san
+*.o
