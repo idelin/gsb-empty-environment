@@ -1,0 +1,15 @@
+# Build artifacts
+/build/
+/build-*/
+*.o
+*.a
+*.so
+*.dylib
+doe_tests
+doe_agent_demo
+
+# Editor / OS
+.DS_Store
+.idea/
+.vscode/
+compile_commands.json
