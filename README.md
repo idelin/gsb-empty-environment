@@ -6,3 +6,55 @@
 3. **Nonce 派生、序号锁死与失败不失步**：按 `base_nonce XOR I2OSP(seq, Nn)` 计算 Nonce；`seq` 触达 `max_seq` 返回 `MessageLimitReached` 并永久锁死；`Open` 失败不递增 `seq`；强绑定 `aad`，校验 `Export(ctx, L)` 满足 `L <= 255 * Nh`。
 
 附带 CMake 脚本与 C++17 单测，覆盖 `mode_auth`/`mode_auth_psk` 收发与 `Export`、`mode_base` 降级、非法 PSK、`info`/`aad` 篡改、错误密文不推进 `seq` 及触达 `max_seq` 锁死。
+
+## 构建与测试
+
+```sh
+cmake -S . -B build
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+```
+
+实现只依赖 C++17 标准库，公共接口在 `include/hpke/hpke.hpp`，调度与状态机在
+`src/hpke.cpp`。
+
+## 调用方式
+
+`Kdf`、`Aead` 与 `Kem` 是纯虚回调接口。调用方必须提供对应的
+HKDF-SHA256/SHA384、AEAD 以及 RFC 9180 DHKEM 实现；回调对象必须比
+`Context` 活得更久。`Kem::auth_encap`/`auth_decap` 必须实现对应曲线
+（P-256 或 X25519）的 RFC 9180 `AuthEncap`/`AuthDecap`，库本身不绕过
+这些认证操作。
+
+```cpp
+hpke::Suite suite{hpke::kKemP256, hpke::kKdfHkdfSha256,
+                  hpke::kAeadAes256Gcm};
+
+hpke::Context sender;
+hpke::Context receiver;
+
+// auth_psk 时提供至少 32 字节 psk 和非空 psk_id；auth 时二者都必须为空。
+auto setup = sender.SetupSender(
+    suite, hpke::Mode::AuthPsk, kdf, &aead, kem,
+    recipient_public_key, sender_private_key, info, psk, psk_id);
+if (setup != hpke::Status::Ok) {
+    // 失败原因见 status_message(setup)
+}
+
+setup = receiver.SetupReceiver(
+    suite, hpke::Mode::AuthPsk, kdf, &aead, kem,
+    sender.encapsulated_key(), recipient_private_key, sender_public_key,
+    info, psk, psk_id);
+```
+
+发送方通过 `Seal(aad, plaintext, ciphertext)` 输出 `ciphertext || tag`，
+接收方通过 `Open(aad, ciphertext, plaintext)` 读取同一格式。`Export`
+执行 RFC 9180 的 exporter 派生，`aead_id == 0xFFFF` 时 `Seal`/`Open`
+固定返回 `Status::ExportOnly`。
+
+## 序号语义
+
+`ContextOptions::max_seq == 0` 表示自动选择安全上限；非零值是**排他**
+上界：允许序号 `0..max_seq-1`，成功使用最后一个序号后立即永久锁定，
+后续 `Seal`/`Open` 返回 `MessageLimitReached`。AEAD 失败、密文过短或
+`aad` 不匹配都不会消耗序号；只有成功完成的操作才推进状态。
