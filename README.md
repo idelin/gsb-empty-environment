@@ -1,9 +1,138 @@
-5G 非 3GPP 接入认证网关通过 EAP-AKA'（RFC 5448 / 9048，EAP Type 50）执行 USIM 双向鉴权。中间人常篡改 `AKA'-Challenge` 中的 `AT_KDF` 列表诱发密钥派生降级、将 `AT_AUTN` 的 AMF 分离位清零迫使终端退回旧版 EAP-AKA、重放过期认证向量，或伪造连续 `Synchronization-Failure` 触发同步风暴。请为该网关宿主编写零第三方依赖的 C++17 EAP-AKA' 状态机与核验库，HMAC-SHA-256 与 Milenage 回调由调用方注入。
+# EAP-AKA' Gateway Verification Library
 
-协议解码与安全约束：
-1. **EAP-AKA' 帧头与属性 TLV 校验**：按大端序解码 EAP 头（`Code`、`Identifier`、`Length`、`Type == 0x32`、`Subtype` 及全零 2 字节 `Reserved`），支持 `AKA'-Challenge (1)`、`Reject (2)`、`Sync-Failure (4)`、`Identity (5)`、`Notification (12)` 与 `Client-Error (14)`；逐项解码 4 字节对齐的属性 TLV，核验总长精确匹配与填充全零，禁止 `AT_RAND`/`AT_AUTN`/`AT_MAC`/`AT_RES`/`AT_AUTS` 重复。
-2. **`AT_KDF` 竞标降级与接入网名绑定**：校验非空 `AT_KDF_INPUT` 与期望服务网络策略一致，核对有序 `AT_KDF` 提议列表（KDF=1 与 KDF=2），确保选中双方最高支持版本且回显列表未经删减重排，阻断 `KdfBiddingDown`。
-3. **AMF 分离位与 TS 33.102 SQN 窗口**：拆解 16 字节 `AT_AUTN`（`SQN XOR AK` 6B、`AMF` 2B、`MAC-A` 8B），强检 AMF 最高位为 1；恢复 48 位 `SQN`（`SEQ || IND`），核验 `SEQ > SEQ_MS[IND]` 且步进差不超过 `delta`，越界时返回带 `AT_AUTS` 的同步失败响应并对单会话重同步次数设硬上限。
-4. **密钥派生与 `AT_MAC` 核验**：结合 `AT_KDF_INPUT` 与 `SQN XOR AK` 派生 `CK'`、`IK'`、`MK`、`K_encr`、`K_aut`、`MSK`、`EMSK`；将 `AT_MAC` 值区置零后计算整帧截断 16 字节 HMAC-SHA-256 并常量时间比对。
+A zero-third-party-dependency C++17 implementation of the EAP-AKA' (RFC 5448 /
+RFC 9048, EAP Type `0x32`) frame codec, security policy checks, key derivation,
+and gateway session state machine for a 5G non-3GPP access gateway.
 
-附带 CMake 构建配置与 C++17 测试用例，覆盖正常挑战应答、重同步恢复、`AT_KDF` 降级、AMF 清零、SQN 回退重放、重同步超限及 `AT_MAC` 篡改。
+HMAC-SHA-256 and Milenage are deliberately injected by the host. The library
+contains no cryptographic provider or Milenage implementation; the test suite
+includes a compact SHA-256/HMAC-SHA-256 implementation and a deterministic
+Milenage test double.
+
+## Build and test
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
+cmake --build build -j
+ctest --test-dir build --output-on-failure
+```
+
+The test executable can also be run directly:
+
+```sh
+./build/eap_aka_prime_tests
+```
+
+The CMake target is the static library `eap_aka_prime`; the public umbrella
+header is `include/eap_aka_prime/eap_aka_prime.hpp`.
+
+## Module layout
+
+- `include/eap_aka_prime/frame.hpp`, `src/frame.cpp`: big-endian EAP-AKA'
+  header decoding, 4-byte-aligned TLV parsing/encoding, exact length and zero
+  padding checks, protected-attribute duplicate rejection, and `AT_MAC`
+  placeholder handling.
+- `include/eap_aka_prime/kdf_policy.hpp`, `src/kdf_policy.cpp`: non-empty
+  `AT_KDF_INPUT`/network-name binding, ordered `AT_KDF` bid validation,
+  duplicate/removal/reorder detection, and highest-version selection.
+- `include/eap_aka_prime/sqn.hpp`, `src/sqn.cpp`: 48-bit `SQN = SEQ || IND`
+  parsing, per-IND `SEQ_MS` window, step limit, and resynchronization budget.
+- `include/eap_aka_prime/crypto.hpp`, `src/kdf.cpp`: injected HMAC-SHA-256,
+  RFC 5448 key derivation, HMAC-SHA-256-128 `AT_MAC` calculation, and
+  constant-time verification.
+- `include/eap_aka_prime/gateway.hpp`, `src/gateway.cpp`: authenticator-side
+  state machine for challenge creation, response/`AT_RES`/`AT_MAC` verification,
+  `Sync-Failure`/`AT_AUTS` recovery, and the per-session resync hard limit.
+- `include/eap_aka_prime/challenge_guard.hpp`, `src/challenge_guard.cpp`:
+  strict inbound `AKA'-Challenge` verification used to exercise the same
+  AMF/SQN/KDF/MAC checks and to produce a `Sync-Failure` response.
+- `tests/`: C++17 assertions and required attack/recovery scenarios.
+
+## Callback contract
+
+The host supplies:
+
+```cpp
+using HmacSha256Fn =
+    std::function<bool(eapaka::ByteView key, eapaka::ByteView message,
+                       eapaka::FixedBytes<32>& digest)>;
+
+using MilenageChallengeFn =
+    std::function<eapaka::Status(const eapaka::MilenageChallengeRequest&,
+                                 eapaka::ChallengeVector&)>;
+
+using MilenageResyncFn =
+    std::function<eapaka::Status(eapaka::ByteView rand, eapaka::ByteView auts14,
+                                eapaka::AutsRecovery&)>;
+```
+
+The Milenage challenge callback returns `AK` (6 bytes), `CK`/`IK` (16 bytes
+each), `RES` (4..16 bytes), and `MAC-A` (8 bytes). The resync callback verifies
+`MAC-S` inside the 14-byte `AT_AUTS` and returns the recovered 6-byte
+`SQN_MS`. A separate `MilenageAkFn` and `MilenageAutsGeneratorFn` are provided
+for the peer/guard side of a synchronization exchange.
+
+`ByteView` is non-owning. Callers must keep the referenced key, message,
+identity, and attribute buffers alive for the duration of the called function;
+the library's state machine keeps its own pending buffers.
+
+## Key derivation
+
+The implementation follows the RFC 5448/3GPP binding formula:
+
+```text
+S = 0x20 || NetworkName || be16(NetworkNameLength)
+    || (SQN XOR AK) || be16(6)
+CK' || IK' = HMAC-SHA-256(CK || IK, S)
+```
+
+Then RFC 5448 `PRF'` generates 208 bytes:
+
+```text
+MK = PRF'(IK' || CK', "EAP-AKA'" || Identity)
+K_encr = MK[0..15]
+K_aut  = MK[16..47]
+K_re   = MK[48..79]
+MSK    = MK[80..143]
+EMSK   = MK[144..207]
+```
+
+`AT_MAC` is HMAC-SHA-256 truncated to its first 16 bytes. The `AT_MAC` value is
+zeroed in a copy of the complete frame before computing the MAC; comparison is
+constant time.
+
+## Security policy notes
+
+- `AT_AUTN` requires AMF bit 15 (`0x8000`) to be set. A cleared separation bit
+  is rejected as `AmfSeparationBitClear`.
+- The default SQN split uses 5 IND bits and 43 SEQ bits, matching the 3GPP
+  `SEQ || IND` layout. The index width and delta are configurable.
+- A stale or too-large SQN step produces `SqnReplay` or `SqnJumpTooLarge`; the
+  guard can build an EAP-Response/`Sync-Failure` containing `AT_AUTS`.
+- The gateway counts every processed synchronization attempt and enforces
+  `GatewayConfig::max_resyncs`; further attempts return
+  `ResyncLimitExceeded` and terminate the session.
+- The default hardened bid is the ordered list `[1, 2]`, with numeric highest
+  version selected and exact order/set enforced. RFC 9048 currently assigns only
+  KDF value `1` in the IANA `AT_KDF` registry; value `2` is supported here as a
+  policy-controlled higher-version candidate and uses a domain-separated PRF
+  label. A strict standards-only deployment can configure
+  `canonical_bid = {1}`, `supported_kdfs = {1}`, and
+  `required_selected_kdf = 1`.
+
+## Test coverage
+
+The CTest binary covers 183 checks across:
+
+- Normal challenge/response with matching `CK'`, `IK'`, `MK`, `K_encr`,
+  `K_aut`, `MSK`, and `EMSK`.
+- Resynchronization from an out-of-window SQN through `AT_AUTS`, AUTS/MAC-S
+  recovery, a fresh challenge, and successful response.
+- `AT_KDF` shortening/reordering and `KdfBiddingDown` rejection.
+- AMF separation-bit clearing.
+- SQN rollback/replay and window delta boundaries.
+- Repeated `Sync-Failure` storm and the hard resync cap.
+- `AT_MAC` and `AT_RES` tampering.
+- Malformed EAP length/type/reserved fields, truncated TLVs, non-zero padding,
+  duplicate protected attributes, all supported method subtypes, and standard
+  SHA-256/HMAC test vectors.
