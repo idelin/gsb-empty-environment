@@ -1,0 +1,9 @@
+build/
+build-*/
+cmake-build-*/
+*.o
+*.a
+mvcc_tests
+mvcc_tests_strict
+mvcc_demo
+demo
