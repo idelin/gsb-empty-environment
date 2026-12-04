@@ -1,3 +1,160 @@
-应用防火墙与消息入站网关放行 Java 序列化对象流前，须在不启动 JVM 且不实例化对象的前提下完成静态恶意审计。Java 序列化流（魔数 `0xAC 0xED`，版本 `0x00 0x05`）支持向后句柄引用（`TC_REFERENCE`）、动态代理描述符（`TC_PROXYCLASSDESC`）与流内重置（`TC_RESET`），攻击者常借此投递 Gadget 利用链触发远程代码执行、构造 `superClassDesc` 或对象图闭环引发栈溢出、借 DAG 共享嵌套数组句柄制造指数级展开内存炸弹、伪造冲突的 `SC_SERIALIZABLE`/`SC_EXTERNALIZABLE`/`SC_ENUM` 标志混淆布局，或借 `TC_RESET` 清空句柄表绕过检查。
+# Java Serialization Static Audit Library
 
-面向流量检测引擎与二进制审计宿主嵌入，用纯 C++17 标准库开发零第三方依赖的 Java 序列化流静态漏洞检测库。流解析器按大端序校验 `STREAM_MAGIC(0xACED)` 与 `STREAM_VERSION(0x0005)`，依 Oracle 协议规范第 6.4 节实现无执行递归下降解析，覆盖全部类型码：`TC_NULL(0x70)`、`TC_REFERENCE(0x71)`、`TC_CLASSDESC(0x72)`、`TC_OBJECT(0x73)`、`TC_STRING(0x74)`、`TC_ARRAY(0x75)`、`TC_CLASS(0x76)`、`TC_BLOCKDATA(0x77)`、`TC_ENDBLOCKDATA(0x78)`、`TC_RESET(0x79)`、`TC_BLOCKDATALONG(0x7A)`、`TC_EXCEPTION(0x7B)`、`TC_LONGSTRING(0x7C)`、`TC_PROXYCLASSDESC(0x7D)` 与 `TC_ENUM(0x7E)`；维护自 `0x007E0000` 递增的句柄表，按字段描述符与继承链跳过实例数据及自定义块，拦截截断、非法类型码、未闭合块与尾随隐藏字节。审计模块并行执行四类检测：核对类名、`serialVersionUID` 与代理接口列表是否命中可配置 Gadget 黑名单（或未在白名单内），检出 `SC_SERIALIZABLE` 与 `SC_EXTERNALIZABLE` 同时置位、`SC_ENUM` 含非零字段及重名字段混淆；追踪 `TC_REFERENCE` 阻断越界或前向句柄、跨类型句柄误用及类/对象环路；在有界深度与节点预算下统计 DAG 放大倍数与 `TC_ARRAY` 长度红线，捕获指数展开与超大数组炸弹；严格策略下阻断异常 `TC_RESET` 走私并输出含字节偏移与漏洞类型的告警。仓库含头文件、源码、CMake 与单元测试，覆盖合法流放行、Gadget/Proxy 检出、句柄越界与环路、DAG 炸弹、标志混淆与 `TC_RESET` 告警。
+A zero-third-party-dependency C++17 library for statically auditing Java Object
+Serialization streams before a firewall, message gateway, or binary audit host
+allows them to reach a JVM.
+
+The library never starts a JVM, loads classes, deserializes objects, or invokes
+application code. It performs a bounded big-endian recursive-descent parse of
+the `0xACED 0x0005` stream and runs four read-only detectors over the resulting
+model.
+
+## Features
+
+- Validates `STREAM_MAGIC` (`0xACED`) and `STREAM_VERSION` (`0x0005`).
+- Covers every protocol type code:
+  `TC_NULL`, `TC_REFERENCE`, `TC_CLASSDESC`, `TC_OBJECT`, `TC_STRING`,
+  `TC_ARRAY`, `TC_CLASS`, `TC_BLOCKDATA`, `TC_ENDBLOCKDATA`, `TC_RESET`,
+  `TC_BLOCKDATALONG`, `TC_EXCEPTION`, `TC_LONGSTRING`, `TC_PROXYCLASSDESC`,
+  and `TC_ENUM`.
+- Maintains the wire handle table starting at `0x007E0000`, including reset
+  generations and historical handle reuse.
+- Skips primitive fields, object fields, inheritance chains, class annotations,
+  `writeObject` block data, and `Externalizable` block contexts using descriptor
+  information.
+- Detects configurable gadget class names, `serialVersionUID` values, proxy
+  interfaces, and non-whitelisted class prefixes.
+- Detects conflicting `SC_SERIALIZABLE` / `SC_EXTERNALIZABLE` / `SC_ENUM`
+  flags, enum descriptors with fields, unknown flag bits, and duplicate field
+  names.
+- Validates references for below-base handles, forward handles, incompatible
+  handle kinds, class-descriptor cycles, and object-graph cycles.
+- Computes bounded DAG unfolding/path amplification and enforces array length,
+  recursion depth, node, and edge budgets.
+- Reports `TC_RESET` events and pre/post-reset handle-number reuse; strict reset
+  policy turns reset events into blocking findings.
+- Every finding includes a byte offset, stable code name, severity, message, and
+  diagnostic detail.
+- Detectors can run sequentially or as four parallel `std::async` passes.
+
+## Build and Test
+
+```sh
+cmake -S . -B build
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+```
+
+The CMake project builds:
+
+- `gsb_jsersec`: static library with the public header
+  `include/gsb/java_serialization.hpp`.
+- `gsb_jsersec_tests`: self-contained unit test executable using generated binary
+  stream fixtures; registered with CTest as
+  `java_serialization_static_audit`.
+- `jsaudit`: optional command-line host for auditing a file or standard input.
+
+On macOS environments where `/usr/bin/ar` and `/usr/bin/ranlib` are Xcode
+command-line shims, the CMake file prefers the real tools under
+`/Library/Developer/CommandLineTools/usr/bin` when present.
+
+## Embedding API
+
+```cpp
+#include "gsb/java_serialization.hpp"
+
+#include <vector>
+
+using namespace gsb::jser;
+
+AuditConfig config;
+config.gadget_class_names.push_back("com.evil.Gadget");
+config.gadget_serial_uids.push_back("0x0123456789ABCDEF");
+config.gadget_proxy_interfaces.push_back("com.evil.ProxyInterface");
+config.enforce_whitelist = true;
+config.allowed_class_prefixes.push_back("com.example.");
+config.max_array_length = 10000;
+config.max_dag_unfolded_occurrences = 100000;
+config.reset_policy = ResetPolicy::Strict;
+
+AuditReport report = audit_stream(stream.data(), stream.size(), config);
+
+if (!report.parsed || report.blocked()) {
+    for (const Finding& finding : report.findings) {
+        std::cerr << finding.code_name
+                  << " at offset " << finding.offset
+                  << ": " << finding.message << '\n';
+    }
+}
+```
+
+## Command Line
+
+```sh
+cmake --build build --target jsaudit
+build/jsaudit --strict-reset build/sample.bin
+cat stream.bin | build/jsaudit --gadget-class=com.evil.Gadget -
+```
+
+Exit codes are `0` for `ALLOW`, `3` for `REVIEW`, `2` for `BLOCK`, and `1`
+for usage or input errors.
+
+## Detection Groups
+
+The vector overload is also available:
+
+```cpp
+AuditReport report = audit_stream(stream, config);
+```
+
+`Verdict::Allow` means no protocol failure and no warning/critical finding.
+`Verdict::Review` means parser completed with at least one warning.
+`Verdict::Block` means the stream is malformed/truncated or has at least one
+critical security/resource finding.
+
+## Detection Groups
+
+- `ClassSecurityDetector`: gadget signatures, whitelist policy, class/proxy
+  descriptors, flags, enum layout, and duplicate fields.
+- `HandleIntegrityDetector`: reference resolution, handle kind checks, super
+  descriptor cycles, and data-graph cycles.
+- `ResourceAmplificationDetector`: array red lines, depth/node budget issues
+  raised by the parser, and bounded DAG expansion metrics.
+- `ResetSmugglingDetector`: reset policy, reset events, and cross-generation
+  handle reuse.
+- `StreamParser`: framing, truncation, invalid type codes, block closure, and
+  trailing-byte rejection.
+
+## Test Coverage
+
+The unit tests generate real big-endian protocol bytes with a small stream
+builder and verify:
+
+- Legal simple objects, string fields, primitive arrays, custom block data,
+  long strings, `TC_CLASS`, and `TC_EXCEPTION`.
+- Legal repeated class descriptors through `TC_REFERENCE`.
+- Gadget class/UID/proxy detection and whitelist enforcement.
+- Invalid magic/version/tag, truncation, unclosed block, unexpected end block,
+  and trailing hidden bytes.
+- Out-of-range and forward references plus handle kind misuse.
+- Self-referential `superClassDesc` and object cycles.
+- Shared-handle DAG exponential expansion and oversized `TC_ARRAY`.
+- Serializable/Externalizable flag conflict, enum fields, and duplicate field
+  names.
+- `TC_RESET` audit, strict blocking, ignore mode, and handle reuse after reset.
+- Detector enable/disable behavior.
+
+## Layout
+
+```text
+include/gsb/java_serialization.hpp   Public C++17 API and configuration
+src/byte_reader.hpp                 Bounded big-endian reader and Modified UTF-8
+src/model.hpp                       Parser graph, handle, reference, and report model
+src/stream_parser.hpp/.cpp         Protocol parser and handle/frame state
+src/detectors.hpp/.cpp              Four detectors and bounded DAG analysis
+src/auditor.cpp                    Public audit entry point and report aggregation
+tools/jsaudit.cpp                  Optional command-line audit host
+tests/stream_builder.hpp            Binary fixture builder
+tests/test_java_serialization.cpp   CTest unit coverage
+CMakeLists.txt                      Library, tests, Threads, and CTest
+```

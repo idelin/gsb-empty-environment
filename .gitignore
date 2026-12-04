@@ -1,0 +1,10 @@
+build/
+build-*/
+out/
+*.o
+*.obj
+*.a
+*.lib
+*.dSYM/
+*.su
+*.profraw
