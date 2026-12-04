@@ -1,0 +1,1 @@
+图形驱动与 WebGPU 后端在加载不受信任的 SPIR-V 二进制着色器前，恶意的字节码流可借助循环类型定义、超界 Result ID 或破坏结构化控制流规则诱发编译器栈溢出与越界访问。请使用 C++17 纯标准库为驱动准入宿主实现可嵌入的 SPIR-V 静态漏洞检测库。检测流程应校验魔数、版本与 bound 上界，拦截指令 wordCount 为零或跨越流尾的截断指令；按规范校验逻辑段顺序与操作数 ID 合法性；构建 OpTypeStruct 与 OpTypePointer 依赖图以阻断递归类型环路；同时检查 OpSelectionMerge 与 OpLoopMerge 的合并块目标有效性、控制流不可达回边及 OpAccessChain 索引越界。需编写单元测试覆盖规范着色器与多类畸形字节码。
