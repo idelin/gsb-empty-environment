@@ -1,0 +1,9 @@
+/build/
+/build-*/
+/examples/*.pst
+*.o
+*.a
+*.obj
+*.exe
+compile_commands.json
+.DS_Store
