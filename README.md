@@ -1,1 +1,77 @@
-搜索引擎倒排链（Posting List）与列式数据库在压缩 128 个一组的有序文档 ID 差值（Delta）时，若 127 个差值仅需 4 位而唯独 1 个异常跳变值需要 28 位，普通 BitPacking 会被迫把全部 128 个数都按 28 位打包造成 7 倍空间浪费。Lemire 等人提出的 FastPFOR（Patched Frame-of-Reference）通过在每块独立选择最优主位宽 `b` 并把超宽异常值的高位比特剥离至独立异常区，实现了极致压缩比与高速解压。请用 C++17 实现可嵌入检索与列式引擎的 FastPFOR 编解码库（零第三方依赖，`-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警）。核心实现须覆盖：1）最优主位宽 `b` 贪心决策器：对每个 128 元素的 `uint32_t` 块统计各值所需位宽直方图，在 `b in [0, 32]` 中精确选择使总比特成本 `128 * b + exception_count * (8 + (max_b - b))` 最小的 `(b, max_b)` 组合（当全部为 0 时 `b == 0` 零载荷）；2）高低位拆分打包与补丁表：主数据区以固定位宽 `b` 按 32 位字紧凑打包全部 128 个值的低 `b` 位；异常区按 `c = max_b - b` 分桶存储所有满足 `v >= (1ULL << b)` 的异常元素的高 `c` 位以及其 1 字节块内下标（`0..127`），解压时先解包主区再按异常下标将高位左移 `b` 位按位或还原；3）支持有序递增数组的一阶差分（Delta-1 / D1）编码及带块头最大值的跳表快进查询 `AdvanceTo(target)`（允许跳过整个 128 块而无需解压无关块）；4）支持不足 128 个元素的尾部变长 VByte 编码与损坏流越界防御。测试须覆盖 1%–20% 离群异常值混合分布、全零与全 `UINT32_MAX` 边界、跳表 `AdvanceTo` 精确查找及无损往返验证。
+# FastPFOR — Patched Frame-of-Reference Codec (C++17)
+
+A dependency-free FastPFOR encoder/decoder for embedded search engines and
+columnar stores. It compacts 128-element `uint32_t` blocks by selecting an
+optimal main bit width `b` and moving the high bits of outlier values into a
+separate patch area, so a single wide jump no longer inflates the whole block.
+
+Builds cleanly with
+`-std=c++17 -Wall -Wextra -Wconversion -Wsign-conversion -Werror`.
+
+## Features
+
+- **Optimal width decision.** For each 128-value block a bit-width histogram is
+  built and every `b in [0, 32]` is scored with
+  `128 * b + exception_count * (8 + (max_b - b))`; the minimum-cost
+  `(b, max_b)` pair is chosen (smallest `b` on ties). An all-zero block selects
+  `b == 0` and carries zero payload.
+- **Split packing + patch table.** The low `b` bits of all 128 values are
+  bit-packed into 32-bit words. Every value with `v >= (1ULL << b)` is an
+  exception: its one-byte in-block index and its high `c = max_b - b` bits are
+  stored separately. Decoding unpacks the main area, then ORs each patch back
+  with `high << b`.
+- **Delta-1 mode.** Non-decreasing arrays can be encoded as first-order
+  deltas (the first value uses an implicit zero base).
+- **Skip-list `AdvanceTo`.** A block directory stores each block's byte offset
+  and maximum value, letting `Reader::advance_to(target)` binary-search and
+  skip whole 128-element blocks without decoding them.
+- **VByte tail.** Fewer than 128 trailing values use variable-byte encoding.
+- **Corruption defense.** Every read is bounds-checked; invalid magic, widths,
+  patch indices, over-long VByte integers, delta overflows and inconsistent
+  directories throw `CorruptStreamException`.
+
+## Stream layout
+
+All multi-byte integers are little-endian.
+
+```
+Header (20 bytes): magic | version | flags | full_blocks | tail_length
+Repeated full blocks:
+  block header: main_width(1) patch_width(1) exception_count(1)
+  main area:    ceil(128 * main_width / 32) packed uint32 words
+  indices:      exception_count one-byte in-block indices (sorted)
+  patches:      ceil(exception_count * patch_width / 32) packed uint32 words
+Tail (0..127 values): VByte integers
+Footer:
+  footer magic | full_blocks | tail_length | tail_prefix
+  for each block: byte offset (uint64) | block maximum (uint32)
+```
+
+## API
+
+```cpp
+#include "fastpfor/fastpfor.h"
+
+std::vector<uint8_t> fastpfor::encode(const uint32_t*, size_t, DeltaMode);
+std::vector<uint32_t> fastpfor::decode(const uint8_t*, size_t);
+
+fastpfor::Reader reader(stream.data(), stream.size());
+size_t index = reader.advance_to(target);  // lower_bound, blocks skipped
+uint32_t value = reader.at(index);         // random access, block cached
+```
+
+`DeltaMode::kRaw` stores values directly; `DeltaMode::kDelta1` stores deltas
+and requires non-decreasing input. A fixed-buffer overload and
+`max_compressed_size` are provided for zero-allocation integration.
+
+## Build and test
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
+
+The test suite covers 1%-20% outlier mixes, all-zero and all-`UINT32_MAX`
+boundaries, exact `advance_to` lookups, VByte tail lengths, corruption
+rejection and randomized lossless round trips.
