@@ -1,0 +1,27 @@
+# CMake / build directories
+/build/
+/build-*/
+cmake-build-*/
+
+# Compiled artifacts
+*.o
+*.obj
+*.a
+*.lib
+*.dylib
+*.so
+*.dSYM/
+
+# CMake generated
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+compile_commands.json
+CTestTestfile.cmake
+Testing/
+
+# Editor / OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
