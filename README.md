@@ -1,1 +1,56 @@
-列式存储文件格式（Apache Parquet 规范）针对单调递增时间戳、自增主键与局部平稳整数列定义了 `DELTA_BINARY_PACKED` 编码：先计算相邻元素一阶差分，再将大块划分为多个微块（Miniblock），每个微块独立计算相对块最小差分的最小位宽并按 LSB-first 紧凑位打包，同时用 ZigZag + ULEB128 编码头部参数以兼容正负跳变与 64 位补码回绕。请用 C++17 实现可嵌入列式编码层的 `DELTA_BINARY_PACKED` 编解码库（零外部库依赖，`-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警）。需严格按 Parquet Encoding Spec 实现：1）Header 编解码：按 ULEB128 写入 `block_size`（128 的倍数）、`miniblocks_per_block`（整除 `block_size` 且每微块元素数为 8 的倍数）、`total_value_count` 与 ZigZag 编码的 `first_value`（支持 `int32_t` 与 `int64_t`，正确处理 `total_value_count == 0` 与 `== 1` 的空块/单值边界）；2）Block 编码：每块先用无符号回绕减法计算差分 `delta_i = val_i - val_{i-1}`（严禁 C++ 有符号整数溢出 UB！），找出块内有符号最小差分 `min_delta`（ZigZag 写入），将所有 `delta_i - min_delta` 转为无符号非负偏移；对每个微块计算所需最小位宽 `bit_width in [0, 64]`（全部相等时 `bit_width == 0` 占 0 字节），先写入整块的 `bit_width` 字节数组，再逐微块按 LSB-first 紧凑打包；3）尾块不完整微块处理：仅序列化覆盖剩余有效元素所需的微块（最后微块不足部分补 0 打包，解码端严格按 `total_value_count` 截断丢弃补零）；4）严格校验畸形截断流、非法 `bit_width > 64` 与超大 `block_size` 越界。测试须覆盖 `INT64_MIN`/`INT64_MAX` 极端交替跳变（验证无 UB 且完全无损）、全相等零位宽块、非对齐长度与标准 Parquet 字节向量校验。
+# DELTA_BINARY_PACKED (Parquet) 编解码库
+
+零外部依赖的 C++17 实现，严格遵循 Apache Parquet `DELTA_BINARY_PACKED`
+编码规范，可直接嵌入列式存储编码层，支持 `int32_t` 与 `int64_t`。
+
+## 特性
+
+- Header：`block_size`、`miniblocks_per_block`、`total_value_count` 与
+  ZigZag 编码的 `first_value` 全部按 ULEB128 写入。
+- Block：差分使用无符号回绕减法 `delta = cur - prev`（模 2^N，无有符号
+  溢出 UB），块内有符号最小差分 `min_delta` 经 ZigZag 写入，其余差分转为
+  非负无符号偏移。
+- Miniblock：独立计算最小位宽 `bit_width in [0, 64]`，全相等时位宽为 0、
+  负载占 0 字节；先写整块位宽字节数组，再按 LSB-first 紧凑位打包。
+- 尾块：仅序列化覆盖剩余有效差分所需的 miniblock，最后一个 miniblock
+  不足部分以 0 补齐打包，解码端按 `total_value_count` 截断补零。
+- 严格校验：截断流、超过 64 的位宽、非法/越界 `block_size`、超长
+  ULEB128、尾随垃圾字节与空指针均返回明确错误码。
+
+## 文件
+
+- `include/delta_binary_packed.hpp`：公共 API 与错误码。
+- `src/delta_binary_packed.cpp`：编解码实现（显式实例化 int32/int64）。
+- `tests/test_delta_binary_packed.cpp`：标准字节向量、极值、零位宽、
+  非对齐长度、随机往返与畸形流测试。
+
+## 用法
+
+```cpp
+#include "delta_binary_packed.hpp"
+
+std::vector<std::int64_t> values = {10, 11, 12, 15};
+std::vector<std::uint8_t> bytes;
+auto enc_err = delta_packed::Encode(values, bytes);
+
+std::vector<std::int64_t> decoded;
+auto dec_err = delta_packed::Decode(bytes, decoded);
+```
+
+## 构建与测试
+
+零告警编译：
+
+```
+g++ -std=c++17 -Wall -Wextra -Wconversion -Werror -Iinclude \
+    src/delta_binary_packed.cpp tests/test_delta_binary_packed.cpp -o tests
+./tests
+```
+
+或使用 CMake / CTest：
+
+```
+cmake -S . -B build
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
