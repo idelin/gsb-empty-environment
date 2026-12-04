@@ -1,0 +1,7 @@
+build/
+cmake-build-*/
+*.o
+*.obj
+erofs_scan
+erofs_guard_tests
+fixtures/
