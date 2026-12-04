@@ -1,1 +1,107 @@
-Kubernetes Gateway API（`Gateway` + `HTTPRoute` + `ReferenceGrant`）相比旧版 Ingress 引入了严格的多租户跨命名空间安全边界与确定性冲突裁决，四类规范条款缺一不可：1）**Listener 与 HTTPRoute 主机名交集计算**：Listener 与 Route 均可声明多个精确主机名（`api.example.com`）或单层左通配泛域名（`*.example.com`，注意按规范 `*.example.com` 匹配 `a.b.example.com` 但**绝不**匹配裸域 `example.com`！）；二者成功绑定（Attached）的前提是 Listener 的 `allowedRoutes.namespaces`（`Same`/`All`/`Selector`）允许该 Route 所在命名空间、且双方主机名列表存在非空交集（若一方未填 hostname 则视为全匹配，交集取更具体一方！）；2）**跨命名空间后端引用与 `ReferenceGrant` 单向授权**：当 `HTTPRoute` 的 `backendRef` 指向其他命名空间的 `Service` 时，目标命名空间内**必须**存在至少一条 `ReferenceGrant` 其 `from` 匹配 `(group, kind, routeNamespace)` 且 `to` 匹配 `(group, kind, serviceName 或空名通配全部)`；缺少授权时绝不可静默丢弃整条路由，必须将未授权 `backendRef` 标记为 `RefNotPermitted` 并在路由命该权重分片时返回确定性 `500` 状态码（其余已授权分片按原权重继续生效！）；3）**确定性路由优先级与冲突裁决**：匹配顺序严格遵循：精确主机名优先于泛域名（多泛域名按后缀长度降序！）-> 路径匹配 `Exact` > 最长前缀 `PathPrefix`（按路径段边界匹配，`/v1` 不匹配 `/v10`！）> `RegularExpression` -> 最多精确 Header 匹配数 -> 最多精确 QueryParam 匹配数 -> 显式 Method 匹配；若两条规则以上维度全部打平，严格按**最早 `creationTimestamp` 胜出，时间相同再按 `namespace/name` 字典序升序胜出**！4）**权重流量切分与无效后端合并**：对同规则多 `backendRef` 按非负整数权重归一化（权重为 0 的后端不分配流量；全部权重之和为 0 时直接返回 500），支持基于请求键的确定性分流与精确状态报告（`Accepted`/`ResolvedRefs` Condition 与 `attachedRoutes` 计数）。为服务网格控制面交付可导入的 TypeScript Gateway API 编译与路由裁决引擎。验收覆盖泛域名交集（含裸域排除）、`allowedRoutes` 三模式、`ReferenceGrant` 缺失局部 500 隔离、七级匹配优先级含 `/v1` vs `/v10` 路径段边界以及 `creationTimestamp` + `namespace/name` 冲突裁决。
+# Gateway API Compile & Routing Engine
+
+A dependency-free TypeScript engine that compiles Kubernetes Gateway API
+objects (`Gateway` + `HTTPRoute` + `ReferenceGrant`, plus `Service` for
+resolution) into deterministic routing tables and evaluates runtime requests
+against them. Built for service-mesh control planes that need importable,
+testable, spec-faithful attachment, authorization and conflict decisions.
+
+## Build & Test
+
+```bash
+npm run build   # tsc -> dist/ (declarations + source maps)
+npm test        # tsc, then node:test against the compiled output
+node dist/examples/usage.js
+```
+
+The runtime is plain Node.js (no third-party packages). The environment Node
+binary lacks built-in TypeScript support, so tests run against the `tsc`
+output in `dist/`; the package entry points point at `dist/src/index.js`.
+
+## Public API
+
+```ts
+import { compileSnapshot, decide } from "./dist/src/index.js";
+
+const compiled = compileSnapshot(snapshot);
+const decision = decide(compiled, {
+  method: "GET",
+  hostname: "api.example.com",
+  path: "/v1/items",
+  headers: { "x-env": "prod" },
+  queryParams: { page: "2" },
+});
+```
+
+`compileSnapshot` returns per-Gateway compiled rules plus status reports
+(`GatewayStatus.listeners[].attachedRoutes`, `HTTPRouteStatus.parents`
+`Accepted` conditions and route-level `ResolvedRefs` conditions).
+`decide` returns one of:
+
+- `{ outcome: "forward", statusCode: 200, backend, matched }`
+- `{ outcome: "error", statusCode: 500, reason, matched }`
+- `{ outcome: "no-match", statusCode: 404 }`
+
+Pure helpers (`parseHostname`, `intersectHostnameLists`, `matchesSelector`,
+`GrantRegistry`, `prefixMatches`, `fnv1a32`, ...) are also exported for
+control-plane reuse.
+
+## Implemented Spec Rules
+
+### 1. Listener / HTTPRoute hostname intersection
+
+- Exact names (`api.example.com`) and single-label left wildcards
+  (`*.example.com`) on both listeners and routes.
+- `*.example.com` covers `a.b.example.com` but never the bare apex
+  `example.com`.
+- A missing hostname list means "all hostnames"; the intersection takes the
+  more specific side. Two wildcards intersect at the longer (more specific)
+  suffix. Attachment requires both namespace permission and a non-empty
+  hostname intersection.
+
+### 2. Cross-namespace backends and ReferenceGrant
+
+- A cross-namespace `backendRef` requires a `ReferenceGrant` living in the
+  **target** namespace whose `from` matches `(group, kind, routeNamespace)`
+  and whose `to` matches `(group, kind, name)`; an empty `to.name` wildcards
+  every object of that group/kind.
+- Missing authorization never drops the route: the backend is marked
+  `RefNotPermitted`, keeps its weight slot, and requests hashing onto that
+  shard get a deterministic `500`; authorized shards keep serving their
+  weighted share. `BackendNotFound` is handled the same way.
+
+### 3. Deterministic priority and conflict resolution
+
+In strict order:
+
+1. Exact hostname over wildcard; among wildcards, longer suffix wins.
+2. Path `Exact` > longest segment-boundary `PathPrefix` (so `/v1` never
+   matches `/v10`) > `RegularExpression`.
+3. Highest count of exact header matches.
+4. Highest count of exact query-param matches.
+5. Explicit method match over no method.
+6. Earliest `creationTimestamp`.
+7. Then `namespace/name` lexicographic ascending, then in-route rule index.
+
+### 4. Weighted traffic splitting and invalid-backend merging
+
+- Non-negative integer weights, omitted weight defaults to `1`, weight `0`
+  gets no traffic. A total weight of zero (or no backends) returns `500`
+  with reason `AllWeightsZero`.
+- The shard is chosen with FNV-1a over a stable request key, so the same
+  request always lands on the same backend. Invalid shards remain in the
+  ring and produce isolated `500` responses instead of shrinking traffic
+  shares silently.
+
+## Layout
+
+- `src/types.ts` - resource model, status and decision types
+- `src/hostname.ts` - wildcard terms, intersection, specificity ranking
+- `src/selector.ts` - namespace label selector (`matchLabels` + expressions)
+- `src/grants.ts` - `ReferenceGrant` registry and one-way authorization
+- `src/matching.ts` - request matches, path boundaries, seven-level ranking
+- `src/weights.ts` - FNV-1a hashing and weighted shard selection
+- `src/compiler.ts` - snapshot compilation, attachment, backend resolution
+- `src/router.ts` - runtime `decide` entry point
+- `test/` - node:test acceptance suite (53 cases across 7 files)
+- `examples/usage.ts` - runnable end-to-end example
