@@ -1,0 +1,26 @@
+# CMake / build artifacts
+build/
+build-*/
+cmake-build-*/
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+CTestTestfile.cmake
+
+# Compiled binaries
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.dylib
+wim_audit_tests
+wim_audit_cli
+gen_wim_samples
+basic_audit
+
+# Editor / OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
