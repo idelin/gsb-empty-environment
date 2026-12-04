@@ -1,0 +1,1 @@
+主机入侵检测引擎在采集并分析 Windows Prefetch（SCCA）执行轨迹文件时，攻击者可能投递篡改各节区偏移、伪造文件度量计数或破坏 UTF-16 字符串终止的畸形样本，企图干扰取证或触发解析越界。请用 C++17 纯标准库实现可嵌入检测引擎的 Prefetch 静态安全分析组件。该组件需支持 v17/v23/v26/v30 头部版本与 SCCA 魔数校验，核对文件总长与头部声明一致；对 File Metrics、Trace Chains、Filename Strings 与 Volumes Information 四个节区执行严格边界与两两区间重叠检测；校验文件名字符串表 UTF-16LE 对齐、NUL 终止及偏移越界，排查 Trace Chains 索引越界与环路，并检测非预期的尾部附加隐藏载荷。请提供单元测试覆盖各版本正常样本与畸形载荷。
