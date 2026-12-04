@@ -1,0 +1,7 @@
+/build/
+/*.o
+/*.a
+/*.test
+*.o
+*.a
+compile_commands.json
