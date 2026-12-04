@@ -1,1 +1,144 @@
-一次写入归档介质与虚拟光盘存储后端遵循 ECMA-167 / UDF 2.50 规范，通过虚拟分配表（Virtual Allocation Table, VAT）支持在只追加介质上原地逻辑覆写文件系统树，并利用 Sparable 分区中的多副本 Sparing Table 将损坏的数据包（Packet）透明重定向至备用区。请用 C++17 实现可嵌入归档镜像驱动的 UDF 元数据解析与逻辑块映射库（零第三方依赖，`-Wall -Wextra -Wconversion -Werror` 零告警）。需完整覆盖：1）Descriptor Tag 校验：按 ECMA-167 实现 16 字节标签校验和（跳过第 4 字节 checksum 自身的 15 字节模 256 求和）与描述符体 CRC-ITU-T（多项式 `0x1021`）双重校验；2）Anchor Volume Descriptor Pointer（AVDP，位于扇区 `256`、`N` 或 `N - 256` 多点容灾定位）与 Volume Descriptor Sequence（Primary、Logical、Partition）解析，支持解析 Type 1 普通物理分区、Type 2 Virtual Partition（VAT）与 Type 2 Sparable Partition；3）地址翻译管线：对 Virtual Partition，从介质末有效扇区定位最新 VAT ICB（`FileType == 248`），解析 VAT 头部与虚拟块号数组将 `Virtual LBN -> Physical LBN` 映射；对 Sparable Partition，读取多副本 Sparing Table（跳过损坏副本取完好副本），按 Packet 粒度（如 32 扇区对齐）查询 `original_location -> mapped_location` 重映射表，正确处理未重映射透传、可用备用槽（`0xFFFFFFFF`）与损坏备用槽（`0xFFFFFFF0`）；4）支持解析短/长分配描述符（Short/Long Allocation Descriptors）中的已记录已分配、未记录已分配（稀疏读零）与链接到下一扩展块的 Extent 链。测试须覆盖多版 VAT 追加覆写、主 AVDP 损坏降级到 `N - 256`、Sparing Table 坏包透明重映射与校验和篡改拦截。
+# UDF Archive Metadata Mapper
+
+A zero-third-party-dependency C++17 library for parsing ECMA-167 / UDF 2.50
+volume metadata and translating UDF logical block addresses in archive images.
+It is intended to be embedded in an archive image driver or forensic/restore
+tool.
+
+The implementation is built with:
+
+```text
+-std=c++17 -Wall -Wextra -Wconversion -Werror -Wpedantic
+```
+
+and the bundled tests pass under normal and AddressSanitizer/UBSan builds.
+
+## Covered Format Areas
+
+- ECMA-167 16-byte Descriptor Tag validation:
+  - tag checksum is the modulo-256 sum of the other 15 tag bytes, excluding
+    checksum byte 4;
+  - descriptor body CRC-ITU-T with polynomial `0x1021`, initial value zero,
+    no reflection and no final XOR.
+- Anchor Volume Descriptor Pointer discovery at sector `256`, the last
+    addressable sector `N`, and `N - 256`; invalid anchor copies are skipped.
+- Volume Descriptor Sequence parsing for:
+  - Primary Volume Descriptor;
+  - Partition Descriptor, including start/length/number;
+  - Logical Volume Descriptor and its partition-map table.
+- Partition maps:
+  - Type 1 physical partition maps;
+  - Type 2 Virtual Partition Map for VAT;
+  - Type 2 Sparable Partition Map, including packet length, table count and
+    Sparing Table locations.
+- Virtual Allocation Table pipeline:
+  - scans backward from the end of the image for the latest valid File Entry
+    whose ICB `FileType == 248`;
+  - parses the UDF 2.0/2.5 VAT header, header length and `Uint32` virtual
+    block array;
+  - resolves `Virtual LBN -> backing partition LBN -> image Physical LBN`.
+- Sparable partition pipeline:
+  - loads each Sparing Table replica and skips replicas with tag/CRC or
+    structural errors;
+  - aligns requests to the configured packet granularity (for example 32
+    sectors);
+  - queries `original_location -> mapped_location` entries and preserves
+    intra-packet offset;
+  - handles passthrough, normal remapping, available slots
+    (`0xFFFFFFFF`) and damaged spare slots (`0xFFFFFFF0`).
+- Allocation Descriptors:
+  - Short Allocation Descriptors (8 bytes);
+  - Long Allocation Descriptors (16 bytes, including `lb_addr` and
+    implementation use);
+  - recorded/allocated extents;
+  - allocated-but-not-recorded extents read as zeroes (sparse holes);
+  - descriptor type bits in the top two length bits;
+  - type-3 links to Allocation Extent Descriptors and bounded extent chains.
+
+## Build And Test
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+```
+
+Inspect an image with the small CLI:
+
+```sh
+./build/udf_inspect /path/to/archive.udf
+```
+
+The test executable constructs synthetic ECMA/UDF images in memory. Its
+fixtures exercise multiple appended VAT generations, primary AVDP corruption
+and fallback to `N - 256`, a corrupted Sparing Table replica with transparent
+remapping, damaged/free spare sentinels, CRC/checksum tamper rejection, and
+short/long allocation chains with sparse zero reads.
+
+## Library Usage
+
+```cpp
+#include "udf_archive/udf_archive.hpp"
+
+using namespace udf_archive;
+
+std::shared_ptr<IImage> image = std::make_shared<FileImage>("archive.udf");
+// Or use MemoryImage for an in-memory archive buffer.
+
+UdfReader reader(image);
+const VolumeLayout& volume = reader.parseVolume();
+
+const VatMapping vat = reader.findLatestVat();
+const uint32_t physical_lbn = vat.resolve(virtual_lbn);
+
+const PartitionMap* sparable_map =
+    reader.findMap(PartitionMapKind::Type2Sparable);
+const PartitionDescriptor* partition =
+    reader.findPartition(sparable_map->partition_number);
+
+const SparingTranslation translation =
+    reader.translateSparable(*sparable_map, *partition, partition_lbn);
+
+if (translation.resolution == SparingResolution::Remapped) {
+  // translation.physical_lbn is the absolute image LBN.
+} else if (translation.resolution == SparingResolution::Passthrough) {
+  // translation.physical_lbn is partition_start + partition_lbn.
+}
+```
+
+Low-level tag and CRC helpers are also public:
+
+```cpp
+TagCheckResult result = checkDescriptorTag(buffer.data(), buffer.size());
+if (!result.checksum_valid || !result.crc_valid) {
+  // Reject or try another replica.
+}
+uint16_t crc = crcItuT(body, body_length);
+```
+
+## Coordinate Conventions
+
+- An image LBN is a sector index in the supplied `IImage`; the default sector
+  size is 2048 bytes and can be changed through `ParseOptions`.
+- Partition-relative allocation/VAT locations are resolved using the relevant
+  `PartitionDescriptor.start_lbn`.
+- Sparing entry mapped locations are absolute volume/image LBNs as defined by
+  the UDF sparing layout; the requested block's offset inside its packet is
+  added to the mapped packet base.
+- `MemoryImage` and `FileImage` implement the simple random-read `IImage`
+  interface, so an archive driver can also supply its own block-device or
+  decompression-backed implementation.
+
+## Layout
+
+- `include/udf_archive/udf_archive.hpp` — public types and parser API.
+- `src/udf_archive.cpp` — tag/CRC, volume parsing, VAT, sparing and extent
+  chain implementation.
+- `tests/test_udf.cpp` — zero-dependency assertion suite and synthetic image
+  builder.
+- `tools/udf_inspect.cpp` — command-line metadata inspector.
+- `CMakeLists.txt` — static library, tests and inspector targets.
+
+This library focuses on the requested metadata translation layer. It does not
+yet implement a complete directory/FID/FSD file-tree walker or a writable UDF
+generator.
