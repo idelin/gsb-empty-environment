@@ -1,0 +1,8 @@
+build/
+build-direct/
+build-cmake/
+*.o
+*.obj
+zigbee_audit_tests
+zigbee_audit_demo
+*.dSYM/
