@@ -1,1 +1,50 @@
-JIT 链接器与嵌入式工具链内核在将多个可重定位目标文件（ELF64 `.o`）与静态归档（`.a` 成员）组装为可执行内存映像时，必须精确执行 ELF 符号强弱决议、合并相同属性节区并按目标架构重定位表修补机器码偏移。请用 C++17 实现一套可嵌入链接器/加载器内核的 ELF64 静态链接与重定位引擎库（零外部库依赖，`-Wall -Wextra -Wconversion -Werror` 零告警）。核心实现须覆盖：1）原始 ELF64 二进制头、节头表（`.shstrtab`、`.symtab`、`.strtab`、`.rela.*`、`.text`/`.rodata`/`.data`/`.bss`）严格解析与越界校验；2）Unix 链接器符号决议规则：严格区分 `STB_LOCAL`（文件内隔离）、`STB_GLOBAL` 强符号、`STB_WEAK` 弱符号与 `SHN_COMMON` 公共块符号（两强符号冲突直接报错；一强一弱取强；两弱取首个；强符号覆盖 `SHN_COMMON`；多 `SHN_COMMON` 取最大尺寸与最大对齐），以及按序扫描静态归档成员的按需提取语义（仅提取能消解当前未定义符号的归档成员并支持循环依赖重扫）；3）节合并与虚拟地址布局：按对齐要求（`sh_addralign`）合并各输入节到输出段，精确区分占文件的 `.data` 与不占文件仅占内存的 `SHT_NOBITS` `.bss`，并支持 `SHF_MERGE | SHF_STRINGS` 常量字符串池去重；4）x86-64 核心重定位类型精确计算与溢出检测：`R_X86_64_64`、`R_X86_64_PC32`、`R_X86_64_PLT32`、`R_X86_64_32`、`R_X86_64_32S` 与 `R_X86_64_PC64`（若 32 位有符号/无符号重定位目标超出范围须立即报错而非静默截断）。测试须构造多目标文件原始字节流，验证符号冲突、弱符号覆盖、字符串去重、重定位溢出拦截与修补后字节逐位核对。
+# ELF64 Linker Kernel
+
+Dependency-free C++17 library for ELF64 relocatable objects, Unix `ar`
+archives, symbol resolution, section merging/layout, string pooling, and
+x86-64 relocation application.
+
+## Quick start
+
+```sh
+cmake -S . -B build
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
+
+The test executable constructs raw ELF64 and `ar` byte streams and runs 170
+checks covering parser bounds and extended archive names, symbol conflicts,
+weak/common resolution, archive extraction
+and cyclic rescans, string deduplication, relocation byte patterns, and
+overflow rejection.
+
+## Library API
+
+```cpp
+#include <elf_linker/elf_linker.hpp>
+
+elf_linker::LinkInputs inputs;
+inputs.objects.push_back({"root.o", object_bytes});
+inputs.archives.push_back({"lib.a", archive_bytes});
+
+elf_linker::LinkOptions options;
+options.base_address = 0x400000;
+
+elf_linker::LinkResult image = elf_linker::linkInputs(inputs, options);
+```
+
+`image.image` is the contiguous memory image; `image.sections` contains placed
+section metadata and patched bytes; `image.symbols` contains resolved global,
+weak, and common symbols.
+
+See [`docs/usage.md`](docs/usage.md) for the complete semantics and API notes.
+
+## Layout
+
+- `include/elf_linker/elf_linker.hpp`: public embeddable API.
+- `src/elf_parser.cpp`: strict ELF64 parsing and bounds validation.
+- `src/archive_parser.cpp`: GNU/BSD-style `ar` member parsing.
+- `src/linker.cpp`: resolution, archive extraction, layout, pooling, and
+  relocations.
+- `tests/elf_test_builder.hpp`: raw ELF/ar stream builder.
+- `tests/test_elf_linker.cpp`: requirement-level byte and behavior tests.

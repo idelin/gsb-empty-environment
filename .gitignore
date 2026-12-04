@@ -1,0 +1,8 @@
+/build/
+/build-asan/
+/build-*/
+*.o
+*.a
+*.elf
+*.bin
+*.tmp
