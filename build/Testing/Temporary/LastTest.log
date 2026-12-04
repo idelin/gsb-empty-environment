@@ -1,0 +1,19 @@
+Start testing: Dec 05 02:56 CST
+----------------------------------------------------------
+1/1 Testing: dlm_tests
+1/1 Test: dlm_tests
+Command: "/home/delin/.local/share/gsb-workbench/pointwise-202611/formal-infrastructure-20261205/uid-47971--ps-c1fa4d5383/workspace/build/dlm_tests"
+Directory: /home/delin/.local/share/gsb-workbench/pointwise-202611/formal-infrastructure-20261205/uid-47971--ps-c1fa4d5383/workspace/build
+"dlm_tests" start time: Dec 05 02:56 CST
+Output:
+----------------------------------------------------------
+ALL TESTS PASSED (199 checks)
+<end of output>
+Test time =   0.00 sec
+----------------------------------------------------------
+Test Passed.
+"dlm_tests" end time: Dec 05 02:56 CST
+"dlm_tests" time elapsed: 00:00:00
+----------------------------------------------------------
+
+End testing: Dec 05 02:56 CST

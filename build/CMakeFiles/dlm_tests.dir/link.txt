@@ -1,0 +1,1 @@
+/usr/bin/c++ -O3 -DNDEBUG -Wl,--dependency-file=CMakeFiles/dlm_tests.dir/link.d CMakeFiles/dlm_tests.dir/tests/test_dlm.cpp.o -o dlm_tests  libdlm.a
