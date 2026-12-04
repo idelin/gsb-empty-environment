@@ -1,0 +1,24 @@
+Start testing: Dec 05 01:56 CST
+----------------------------------------------------------
+1/1 Testing: rstar_tree_tests
+1/1 Test: rstar_tree_tests
+Command: "/home/delin/.local/share/gsb-workbench/pointwise-202611/formal-infrastructure-20261205/uid-47986/workspace/build/rstar_tree_tests"
+Directory: /home/delin/.local/share/gsb-workbench/pointwise-202611/formal-infrastructure-20261205/uid-47986/workspace/build
+"rstar_tree_tests" start time: Dec 05 01:56 CST
+Output:
+----------------------------------------------------------
+[PASS] constants
+[PASS] degenerate rectangles
+[PASS] high overlap queries and k-NN
+[PASS] delete and underflow reinsertion
+[PASS] exact delete identity
+[PASS] forced reinsert workload
+<end of output>
+Test time =   1.52 sec
+----------------------------------------------------------
+Test Passed.
+"rstar_tree_tests" end time: Dec 05 01:56 CST
+"rstar_tree_tests" time elapsed: 00:00:01
+----------------------------------------------------------
+
+End testing: Dec 05 01:56 CST

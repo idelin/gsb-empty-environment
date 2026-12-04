@@ -1,0 +1,1 @@
+/usr/bin/c++ -Wl,--dependency-file=CMakeFiles/rstar_tree_tests.dir/link.d CMakeFiles/rstar_tree_tests.dir/tests/test_rstar_tree.cpp.o -o rstar_tree_tests
