@@ -1,0 +1,8 @@
+build/
+build-*/
+*.o
+*.a
+*.obj
+*.lib
+*.dSYM/
+compile_commands.json
