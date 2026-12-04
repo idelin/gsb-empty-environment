@@ -1,0 +1,14 @@
+# CMake / build artifacts
+/build/
+/build-*/
+cmake-build-*/
+*.o
+*.a
+*.dylib
+*.so
+
+# Editor / OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
