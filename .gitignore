@@ -1,0 +1,6 @@
+/build/
+/build-san/
+*.o
+*.obj
+hevc_guard_test_legal.h265
+.DS_Store
