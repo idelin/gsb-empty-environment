@@ -1,0 +1,8 @@
+build/
+build-*/
+*.o
+*.obj
+lru_k_tests
+lru_k_example
+compile_commands.json
+.cache/
