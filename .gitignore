@@ -1,0 +1,7 @@
+build/
+build-*/
+*.o
+*.obj
+acme_tests
+acme_example
+.DS_Store
