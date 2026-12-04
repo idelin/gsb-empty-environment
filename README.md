@@ -1,1 +1,115 @@
-高速 VPN 隧道引擎在百 Gbps 乱序网络上处理 IPsec ESP 报文时，既要防止重放攻击，又必须在 32 位报文头序号与 64 位扩展序列号（ESN, RFC 4303）之间精确推算高 32 位而不因乱序丢包导致永久失步。请以 C++17 构建可嵌入数据平面的抗重放窗口与 ESN 校验库（零第三方依赖，`-Wall -Wextra -Wconversion -Werror` 编译无警告）。核心实现包括：1）按 RFC 6479 使用环形 64 位字数组实现可配置任意宽度的滑动位图窗口（如 64 至 65536 位），通过位运算块清零避免逐位平移开销，支持两阶段 API：先只读检查（Check）并推算候选 64 位完整序号供密码学认证使用，仅在认证成功后才调用提交（Commit）真正置位并推进窗口右沿，杜绝伪造高序号包将窗口拉飞的 DoS 攻击；2）严格实现 RFC 4303 附录 A 的 ESN 边界子空间推定：当低 32 位接近 `0xFFFFFFFF` 或刚回绕过 `0x00000000` 时，依据窗口下界是否跨界正确区分属于 `SeqH`、`SeqH - 1` 还是 `SeqH + 1` 的合法乱序包，同时拒绝 64 位全 `0` 序号与溢出 `2^64 - 1` 的非法跳变。测试须覆盖大跨度跳跃清零、跨 `2^32` 边界的乱序交错、伪造包认证失败不污染窗口以及多线程只读检查/提交语义验证。
+# IPsec Replay Window and ESN Library
+
+C++17, zero third-party dependencies implementation of:
+
+- RFC 6479-style sliding anti-replay bitmap using a circular array of
+  64-bit words.
+- Configurable logical window widths from 64 through 65536 bits.
+- RFC 4303 Appendix A low-32-bit to 64-bit ESN boundary inference.
+- Explicit two-phase `Check` -> cryptographic authentication -> `Commit`
+  pipeline so an unauthenticated high sequence cannot advance the window.
+- Thread-safe shared/read checks and exclusive commits.
+
+## Layout
+
+- `include/ipsec_replay/replay_window.hpp` — `ReplayBitmap` core and
+  thread-safe `ReplayWindow`.
+- `src/replay_window.cpp` — circular bitmap check/commit and block clearing.
+- `include/ipsec_replay/esn.hpp` — `InferEsn` and `EsnReplayWindow`.
+- `src/esn.cpp` — RFC 4303 Appendix A subspace arithmetic and ESN wrapper.
+- `tests/test_replay.cpp` — boundary, clearing, isolation, sanitizer and
+  concurrency tests.
+
+## Build and Test
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+```
+
+Both the library and test target are compiled with
+`-Wall -Wextra -Wconversion -Werror`.
+
+Sanitizer builds used during development:
+
+```sh
+cmake -S . -B build-asan \
+  -DCMAKE_BUILD_TYPE=Debug \
+  -DCMAKE_CXX_FLAGS='-fsanitize=address,undefined -fno-omit-frame-pointer'
+cmake --build build-asan --parallel
+ASAN_OPTIONS=detect_leaks=0 ./build-asan/replay_tests
+
+cmake -S . -B build-tsan \
+  -DCMAKE_BUILD_TYPE=Debug \
+  -DCMAKE_CXX_FLAGS='-fsanitize=thread -g -O1'
+cmake --build build-tsan --parallel
+./build-tsan/replay_tests
+```
+
+## Usage
+
+```cpp
+#include "ipsec_replay/esn.hpp"
+
+ipsec_replay::EsnReplayWindow window(1024);
+
+const uint32_t wire_low = /* ESP Sequence Number field */;
+ipsec_replay::EsnCheckResult check = window.CheckLow(wire_low);
+
+if (!check.accepted()) {
+    // Replay, too old, or illegal 0 / UINT64_MAX candidate.
+    return reject_packet();
+}
+
+// Authenticate ESP using check.inference.sequence as the full 64-bit ESN,
+// with the high 32 bits appended to the ICV input as required by RFC 4303.
+if (!verify_esp_icv(packet, check.inference.sequence)) {
+    return drop_packet(); // Check never mutated the window.
+}
+
+ipsec_replay::CommitResult commit = window.Commit(check);
+if (!commit.committed) {
+    // A concurrent duplicate or state advancement lost the commit race.
+    return drop_packet();
+}
+```
+
+For a raw 64-bit sequence number, use `ipsec_replay::ReplayWindow` directly:
+
+```cpp
+ipsec_replay::ReplayWindow window(4096);
+auto check = window.Check(sequence64);
+if (check.accepted() && authenticate(sequence64)) {
+    window.Commit(check);
+}
+```
+
+## Semantics
+
+- A sequence greater than the current right edge is a read-only candidate;
+  `Check` does not clear blocks or update `highest`.
+- A late sequence is accepted only when `highest - sequence < window_bits`
+  and its mapped bit is clear.
+- Advancing less than one window clears only ring words entered by the new
+  head; a jump of at least one window clears the complete bitmap.
+- `InferEsn` implements the RFC 4303 Case A/Case B `Bl = Tl - W + 1`
+  modulo `2^32` rules and selects `SeqH`, `SeqH - 1`, or `SeqH + 1`.
+- Candidate full sequence `0` and `UINT64_MAX` are rejected by the ESN
+  layer as illegal boundary values.
+- `ReplayWindow` and `EsnReplayWindow` use `std::shared_mutex`; the
+  lock-free `ReplayBitmap` is available for externally synchronized
+  data-plane paths.
+
+## Test Coverage
+
+- Basic accept, replay, out-of-order commit and ticket rejection.
+- Widths `64, 65, 127, 128, 129, 1024, 4096, 65536` with multi-wrap
+  sequential windows and exact lower-bound rejection.
+- Large jumps that clear all words and multi-block ring clearing.
+- RFC 4303 cross-`2^32` interleaving around `0xFFFFFFFF` and `0x00000000`.
+- Illegal ESN values `0` and `UINT64_MAX`.
+- Failed mock authentication leaves head and bitmap unchanged.
+- Concurrent unique workers, duplicate commit winners, reader/writer stress,
+  and concurrent ESN boundary workers.
+- Randomized reference-model comparison across multiple arbitrary widths.
