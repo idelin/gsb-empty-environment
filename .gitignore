@@ -1,0 +1,9 @@
+/build/
+/build-*/
+*.o
+*.obj
+*.a
+*.dSYM/
+vhdx_audit_compliant_fixture.vhdx
+vhdx_parent_fixture.vhdx
+*.vhdx
