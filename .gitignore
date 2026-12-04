@@ -1,0 +1,6 @@
+/build/
+/build-*/
+/*.log
+/compile_commands.json
+*.o
+*.a
