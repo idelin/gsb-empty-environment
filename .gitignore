@@ -1,0 +1,24 @@
+# CMake / build artifacts
+build/
+build-*/
+cmake-build-*/
+*.o
+*.obj
+*.a
+*.so
+*.dylib
+*.exe
+kmip_guard_tests
+kmip_demo
+CMakeCache.txt
+CMakeFiles/
+CTestTestfile.cmake
+cmake_install.cmake
+install_manifest.txt
+compile_commands.json
+
+# Editor / OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
