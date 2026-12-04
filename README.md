@@ -1,0 +1,3 @@
+企业广域网路由器在运行 EIGRP（RFC 7868）时，内网恶意主机若伪造 Hello、Update 或 SIA-Query 报文，可诱导邻居陷入卡死活跃态（SIA）或注入黑洞路由。面向 Go 路由控制面宿主的可导入集成，请仅用 Go 标准库编写 EIGRP HMAC-SHA-256 认证与邻居防欺骗包。
+
+解析器需读取 20 字节 EIGRP v2 首部（Version=2、Opcode 含 Update/Query/Reply/Hello/SIA-Query/SIA-Reply、Checksum、Flags 含 Init/CR/RS/EOT、Sequence、Ack、VirtualRouterID、ASNumber）及后续 TLV 链，准确提取 Authentication TLV（Type=0x0002，AuthType=3 对应 HMAC-SHA-256，含 KeyID、KeySequence 与 32 字节摘要）。按规范将摘要清零并拼接源地址与密钥规范化输入执行常量时间 HMAC-SHA-256 校验，同时核查 Checksum 与 TLV 边界防截断走私。按邻居维护 AS 号、密钥有效期和可靠传输序列号状态，拦截认证降级（AuthType 3 退化为 MD5 2 或无认证）、跨 AS 重放、伪造 Init 标志重置邻居及未认证 SIA-Query 耗尽攻击。由 Go 单元测试覆盖多类报文验签、密钥轮换与路由欺骗阻断。
