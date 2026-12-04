@@ -1,0 +1,111 @@
+//line /Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28eVLftXrzy/workspace/sts/policy.go:1:1
+package sts; import _cover_atomic_ "sync/atomic"
+
+import (
+	"context"
+	"sort"
+)
+
+// Grant is an explicit policy permitting a caller to act in a target tenant.
+// Delegation requires AllowDelegation; impersonation requires
+// AllowImpersonation plus an explicit target subject (or "*" wildcard).
+type Grant struct {
+	Tenant            string
+	Subject           string
+	AllowImpersonate  bool
+	AllowDelegate     bool
+	ImpersonateScopes []string
+}
+
+// Policy resolves caller grants. Implementations must scope every grant to a
+// tenant so that cross-tenant policy lookup cannot succeed.
+type Policy interface {
+	GrantFor(ctx context.Context, callerSub, targetTenant string) (Grant, bool, error)
+}
+
+// MemoryPolicy is an in-memory Policy implementation suitable for tests and
+// single-process deployments.
+type MemoryPolicy struct {
+	grants map[string][]Grant
+}
+
+// NewMemoryPolicy creates an empty in-memory policy store.
+func NewMemoryPolicy() *MemoryPolicy {_cover_atomic_.StoreUint32(&goCover_7a8091aefb07__33[0], 1) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__33[1], goCover_7a8091aefb07_P) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__33[2], 33) ; _cover_atomic_.AddUint32(&goCover_7a8091aefb07__33[3], 1);
+	return &MemoryPolicy{grants: map[string][]Grant{}}
+}
+
+// Grant adds or replaces the grant identified by caller subject and tenant.
+func (p *MemoryPolicy) Grant(callerSub string, grant Grant) {_cover_atomic_.StoreUint32(&goCover_7a8091aefb07__34[0], 4) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__34[1], goCover_7a8091aefb07_P) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__34[2], 34) ; _cover_atomic_.AddUint32(&goCover_7a8091aefb07__34[3], 1);
+	key := callerSub
+	existing := p.grants[key]
+	for index, current := range existing {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__34[5], 1);
+		if current.Tenant == grant.Tenant && current.Subject == grant.Subject {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__34[6], 1);
+			existing[index] = grant
+			p.grants[key] = existing
+			return
+		}
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__34[4], 1);p.grants[key] = append(existing, grant)
+}
+
+// GrantFor implements Policy and only returns grants for the requested
+// tenant, enforcing tenant isolation at lookup time.
+func (p *MemoryPolicy) GrantFor(_ context.Context, callerSub, targetTenant string) (Grant, bool, error) {_cover_atomic_.StoreUint32(&goCover_7a8091aefb07__35[0], 4) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__35[1], goCover_7a8091aefb07_P) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__35[2], 35) ; _cover_atomic_.AddUint32(&goCover_7a8091aefb07__35[3], 1);
+	for _, grant := range p.grants[callerSub] {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__35[5], 1);
+		if grant.Tenant == targetTenant {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__35[6], 1);
+			return grant, true, nil
+		}
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__35[4], 1);return Grant{}, false, nil
+}
+
+// grantPermitsSubject reports whether grant authorizes impersonation of
+// subject. Exact matches are required except for the explicit "*" wildcard.
+func grantPermitsSubject(grant Grant, subject string) bool {_cover_atomic_.StoreUint32(&goCover_7a8091aefb07__36[0], 5) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__36[1], goCover_7a8091aefb07_P) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__36[2], 36) ; _cover_atomic_.AddUint32(&goCover_7a8091aefb07__36[3], 1);
+	if !grant.AllowImpersonate {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__36[6], 1);
+		return false
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__36[4], 1);if grant.Subject == "*" {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__36[7], 1);
+		return true
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__36[5], 1);return grant.Subject == subject
+}
+
+// scopesPermittedByGrant reports whether every requested scope is explicitly
+// listed on the impersonation grant. An empty grant scope list denies all
+// scopes; callers can include "*" to allow any scope the subject token holds.
+func scopesPermittedByGrant(grant Grant, requested []string) bool {_cover_atomic_.StoreUint32(&goCover_7a8091aefb07__37[0], 8) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__37[1], goCover_7a8091aefb07_P) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__37[2], 37) ; _cover_atomic_.AddUint32(&goCover_7a8091aefb07__37[3], 1);
+	if len(requested) == 0 {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__37[7], 1);
+		return true
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__37[4], 1);allowed := make(map[string]bool, len(grant.ImpersonateScopes))
+	for _, scope := range grant.ImpersonateScopes {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__37[8], 1);
+		allowed[scope] = true
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__37[5], 1);for _, scope := range requested {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__37[9], 1);
+		if !allowed[scope] && !allowed["*"] {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__37[10], 1);
+			return false
+		}
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__37[6], 1);return true
+}
+
+// sortedCopy returns a deterministic copy of scopes without duplicates.
+func sortedCopy(scopes []string) []string {_cover_atomic_.StoreUint32(&goCover_7a8091aefb07__38[0], 7) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__38[1], goCover_7a8091aefb07_P) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__38[2], 38) ; _cover_atomic_.AddUint32(&goCover_7a8091aefb07__38[3], 1);
+	if len(scopes) == 0 {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__38[6], 1);
+		return nil
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__38[4], 1);seen := map[string]bool{}
+	result := make([]string, 0, len(scopes))
+	for _, scope := range scopes {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__38[7], 1);
+		if scope == "" || seen[scope] {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__38[9], 1);
+			continue
+		}
+		_cover_atomic_.AddUint32(&goCover_7a8091aefb07__38[8], 1);seen[scope] = true
+		result = append(result, scope)
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__38[5], 1);sort.Strings(result)
+	return result
+}
+
+var _ = _cover_atomic_.LoadUint32

@@ -1,0 +1,124 @@
+//line /Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28eVLftXrzy/workspace/sts/request.go:1:1
+package sts; import _cover_atomic_ "sync/atomic"
+
+import (
+	"net/url"
+	"strings"
+	"time"
+)
+
+// ExchangeRequest is the parsed RFC 8693 token exchange request.
+type ExchangeRequest struct {
+	GrantType          string
+	SubjectToken       string
+	SubjectTokenType   string
+	ActorToken         string
+	ActorTokenType     string
+	RequestedTokenType string
+	RequestedScopes    []string
+	RequestedAudiences []string
+	RequestedResources []string
+	RequestedSubject   string
+	RequestedIssuer    string
+	RequestedExpiry    time.Time
+	HasRequestedExpiry bool
+}
+
+// ParseRequest parses application/x-www-form-urlencoded request parameters
+// into an ExchangeRequest. Repeated scope/audience/resource parameters are
+// supported in addition to the space-delimited scope parameter.
+func ParseRequest(values url.Values) ExchangeRequest {_cover_atomic_.StoreUint32(&goCover_7a8091aefb07__39[0], 6) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__39[1], goCover_7a8091aefb07_P) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__39[2], 39) ; _cover_atomic_.AddUint32(&goCover_7a8091aefb07__39[3], 1);
+	request := ExchangeRequest{
+		GrantType:          values.Get("grant_type"),
+		SubjectToken:       values.Get("subject_token"),
+		SubjectTokenType:   values.Get("subject_token_type"),
+		ActorToken:         values.Get("actor_token"),
+		ActorTokenType:     values.Get("actor_token_type"),
+		RequestedTokenType: values.Get("requested_token_type"),
+		RequestedSubject:   values.Get("requested_subject"),
+		RequestedIssuer:    values.Get("requested_issuer"),
+	}
+	request.RequestedScopes = splitScopes(values.Get("scope"))
+	for _, extra := range values["scope"] {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__39[6], 1);
+		request.RequestedScopes = append(request.RequestedScopes, splitScopes(extra)...)
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__39[4], 1);request.RequestedAudiences = appendNonEmpty(nil, values["audience"]...)
+	request.RequestedResources = appendNonEmpty(nil, values["resource"]...)
+	if rawExpiry := values.Get("requested_expiry"); rawExpiry != "" {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__39[7], 1);
+		if parsed, err := time.Parse(time.RFC3339, rawExpiry); err == nil {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__39[8], 1);
+			request.RequestedExpiry = parsed.UTC()
+			request.HasRequestedExpiry = true
+		}
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__39[5], 1);return request
+}
+
+// Validate enforces the RFC 8693 parameter-level rules independent of token
+// contents: grant type, required tokens/types and supported token types.
+func (r ExchangeRequest) Validate() error {_cover_atomic_.StoreUint32(&goCover_7a8091aefb07__40[0], 15) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__40[1], goCover_7a8091aefb07_P) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__40[2], 40) ; _cover_atomic_.AddUint32(&goCover_7a8091aefb07__40[3], 1);
+	if r.GrantType != GrantTypeTokenExchange {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__40[11], 1);
+		return stsError(ErrUnsupportedGrantType, "only urn:ietf:params:oauth:grant-type:token-exchange is supported")
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__40[4], 1);if r.SubjectToken == "" {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__40[12], 1);
+		return stsError(ErrInvalidRequest, "subject_token is required")
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__40[5], 1);if r.SubjectTokenType == "" {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__40[13], 1);
+		return stsError(ErrInvalidRequest, "subject_token_type is required")
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__40[6], 1);if !isAcceptableTokenType(r.SubjectTokenType) {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__40[14], 1);
+		return stsError(ErrUnsupportedTokenType, "unsupported subject_token_type")
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__40[7], 1);if (r.ActorToken == "") != (r.ActorTokenType == "") {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__40[15], 1);
+		return stsError(ErrInvalidRequest, "actor_token and actor_token_type must be supplied together")
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__40[8], 1);if r.ActorToken != "" && !isAcceptableTokenType(r.ActorTokenType) {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__40[16], 1);
+		return stsError(ErrUnsupportedTokenType, "unsupported actor_token_type")
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__40[9], 1);if r.RequestedTokenType != "" && !isAcceptableTokenType(r.RequestedTokenType) {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__40[17], 1);
+		return stsError(ErrUnsupportedTokenType, "unsupported requested_token_type")
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__40[10], 1);return nil
+}
+
+func isAcceptableTokenType(tokenType string) bool {_cover_atomic_.StoreUint32(&goCover_7a8091aefb07__41[0], 3) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__41[1], goCover_7a8091aefb07_P) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__41[2], 41) ; _cover_atomic_.AddUint32(&goCover_7a8091aefb07__41[3], 1);
+	switch tokenType {
+	case TokenTypeAccessToken, TokenTypeIDToken:_cover_atomic_.AddUint32(&goCover_7a8091aefb07__41[4], 1);
+		return true
+	default:_cover_atomic_.AddUint32(&goCover_7a8091aefb07__41[5], 1);
+		return false
+	}
+}
+
+func splitScopes(raw string) []string {_cover_atomic_.StoreUint32(&goCover_7a8091aefb07__42[0], 3) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__42[1], goCover_7a8091aefb07_P) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__42[2], 42) ; _cover_atomic_.AddUint32(&goCover_7a8091aefb07__42[3], 1);
+	if strings.TrimSpace(raw) == "" {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__42[5], 1);
+		return nil
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__42[4], 1);return strings.Fields(raw)
+}
+
+func appendNonEmpty(target []string, values ...string) []string {_cover_atomic_.StoreUint32(&goCover_7a8091aefb07__43[0], 4) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__43[1], goCover_7a8091aefb07_P) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__43[2], 43) ; _cover_atomic_.AddUint32(&goCover_7a8091aefb07__43[3], 1);
+	for _, value := range values {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__43[5], 1);
+		if value != "" {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__43[6], 1);
+			target = append(target, value)
+		}
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__43[4], 1);return target
+}
+
+// uniqueValues merges string lists while preserving first-seen order.
+func uniqueValues(lists ...[]string) []string {_cover_atomic_.StoreUint32(&goCover_7a8091aefb07__44[0], 6) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__44[1], goCover_7a8091aefb07_P) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__44[2], 44) ; _cover_atomic_.AddUint32(&goCover_7a8091aefb07__44[3], 1);
+	seen := map[string]bool{}
+	result := []string{}
+	for _, list := range lists {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__44[5], 1);
+		for _, value := range list {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__44[6], 1);
+			if value == "" || seen[value] {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__44[8], 1);
+				continue
+			}
+			_cover_atomic_.AddUint32(&goCover_7a8091aefb07__44[7], 1);seen[value] = true
+			result = append(result, value)
+		}
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__44[4], 1);return result
+}
+
+var _ = _cover_atomic_.LoadUint32

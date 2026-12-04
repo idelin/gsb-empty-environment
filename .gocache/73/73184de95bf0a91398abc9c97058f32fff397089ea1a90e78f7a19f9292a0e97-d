@@ -1,0 +1,382 @@
+//line /Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28eVLftXrzy/workspace/sts/jwt.go:1:1
+package sts; import _cover_atomic_ "sync/atomic"
+
+import (
+	"context"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/sha512"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"hash"
+	"math/big"
+	"strings"
+	"time"
+)
+
+// Header is the protected JWT header.
+type Header struct {
+	Algorithm string `json:"alg"`
+	Type      string `json:"typ,omitempty"`
+	KeyID     string `json:"kid,omitempty"`
+}
+
+// VerifiedToken holds a signature-verified JWT together with its header.
+type VerifiedToken struct {
+	Header Header
+	Claims Claims
+	Raw    string
+}
+
+var (
+	errMalformedToken = errors.New("malformed compact serialization")
+	errWeakHMACKey    = errors.New("hmac key must be at least 32 bytes")
+)
+
+// VerifyOptions controls signature and claim verification.
+type VerifyOptions struct {
+	// ExpectedAudience requires the token aud claim to include one of these
+	// resource identifiers. When empty, audience presence is still enforced.
+	ExpectedAudience []string
+	// ClockSkew tolerates small clock differences for exp/nbf checks.
+	ClockSkew time.Duration
+	// Now overrides the current time, primarily for tests.
+	Now func() time.Time
+}
+
+// Verify parses a compact JWT, verifies its signature using keys from
+// resolver and validates the iss/exp/nbf/aud registered claims.
+func Verify(ctx context.Context, token string, resolver KeyResolver, opts VerifyOptions) (*VerifiedToken, error) {_cover_atomic_.StoreUint32(&goCover_7a8091aefb07__11[0], 21) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__11[1], goCover_7a8091aefb07_P) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__11[2], 11) ; _cover_atomic_.AddUint32(&goCover_7a8091aefb07__11[3], 1);
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__11[14], 1);
+		return nil, wrapError(ErrInvalidToken, "token is not a compact JWT", errMalformedToken)
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__11[4], 1);headerBytes, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__11[15], 1);
+		return nil, wrapError(ErrInvalidToken, "invalid header encoding", err)
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__11[5], 1);var header Header
+	if err := json.Unmarshal(headerBytes, &header); err != nil {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__11[16], 1);
+		return nil, wrapError(ErrInvalidToken, "invalid header", err)
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__11[6], 1);if header.Algorithm == "" || strings.EqualFold(header.Algorithm, "none") {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__11[17], 1);
+		return nil, stsError(ErrInvalidToken, "alg 'none' is not accepted")
+	}
+
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__11[7], 1);payloadBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__11[18], 1);
+		return nil, wrapError(ErrInvalidToken, "invalid payload encoding", err)
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__11[8], 1);var claims Claims
+	decoder := json.NewDecoder(strings.NewReader(string(payloadBytes)))
+	decoder.UseNumber()
+	if err := decoder.Decode(&claims); err != nil {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__11[19], 1);
+		return nil, wrapError(ErrInvalidToken, "invalid claims", err)
+	}
+
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__11[9], 1);signature, err := base64.RawURLEncoding.DecodeString(parts[2])
+	if err != nil {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__11[20], 1);
+		return nil, wrapError(ErrInvalidToken, "invalid signature encoding", err)
+	}
+
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__11[10], 1);key, err := resolver.ResolveKey(ctx, header.KeyID, header.Algorithm, claims)
+	if err != nil {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__11[21], 1);
+		return nil, wrapError(ErrInvalidToken, "no usable verification key", err)
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__11[11], 1);signingInput := parts[0] + "." + parts[1]
+	if err := verifySignature(header.Algorithm, key, []byte(signingInput), signature); err != nil {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__11[22], 1);
+		return nil, wrapError(ErrInvalidToken, "signature verification failed", err)
+	}
+
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__11[12], 1);if err := validateClaims(claims, opts); err != nil {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__11[23], 1);
+		return nil, err
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__11[13], 1);return &VerifiedToken{Header: header, Claims: claims, Raw: token}, nil
+}
+
+func validateClaims(claims Claims, opts VerifyOptions) error {_cover_atomic_.StoreUint32(&goCover_7a8091aefb07__12[0], 17) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__12[1], goCover_7a8091aefb07_P) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__12[2], 12) ; _cover_atomic_.AddUint32(&goCover_7a8091aefb07__12[3], 1);
+	if claims.Issuer == "" {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__12[12], 1);
+		return stsError(ErrInvalidToken, "iss claim is required")
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__12[4], 1);if claims.Subject == "" {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__12[13], 1);
+		return stsError(ErrInvalidToken, "sub claim is required")
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__12[5], 1);if !claims.Expiry.Valid {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__12[14], 1);
+		return stsError(ErrInvalidToken, "exp claim is required")
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__12[6], 1);if len(claims.Audience) == 0 {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__12[15], 1);
+		return stsError(ErrInvalidToken, "aud claim is required")
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__12[7], 1);now := time.Now
+	if opts.Now != nil {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__12[16], 1);
+		now = opts.Now
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__12[8], 1);current := now().UTC()
+	skew := opts.ClockSkew
+	if !current.Before(claims.Expiry.Time.Add(-skew)) {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__12[17], 1);
+		return stsError(ErrInvalidToken, "token has expired")
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__12[9], 1);if claims.NotBefore.Valid && current.Add(skew).Before(claims.NotBefore.Time) {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__12[18], 1);
+		return stsError(ErrInvalidToken, "token is not yet valid (nbf)")
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__12[10], 1);if len(opts.ExpectedAudience) > 0 && !audienceIntersects(claims.Audience, opts.ExpectedAudience) {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__12[19], 1);
+		return stsError(ErrInvalidToken, "token audience does not match the expected resource")
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__12[11], 1);return nil
+}
+
+func audienceIntersects(have Audience, want []string) bool {_cover_atomic_.StoreUint32(&goCover_7a8091aefb07__13[0], 4) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__13[1], goCover_7a8091aefb07_P) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__13[2], 13) ; _cover_atomic_.AddUint32(&goCover_7a8091aefb07__13[3], 1);
+	for _, candidate := range want {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__13[5], 1);
+		if have.Contains(candidate) {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__13[6], 1);
+			return true
+		}
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__13[4], 1);return false
+}
+
+func verifySignature(alg string, key any, signingInput, signature []byte) error {_cover_atomic_.StoreUint32(&goCover_7a8091aefb07__14[0], 27) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__14[1], goCover_7a8091aefb07_P) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__14[2], 14) ; _cover_atomic_.AddUint32(&goCover_7a8091aefb07__14[3], 1);
+	switch family := alg[:2]; family {
+	case "RS", "PS":_cover_atomic_.AddUint32(&goCover_7a8091aefb07__14[4], 1);
+		publicKey, ok := key.(*rsa.PublicKey)
+		if !ok {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__14[19], 1);
+			return fmt.Errorf("algorithm %s requires an RSA public key", alg)
+		}
+		_cover_atomic_.AddUint32(&goCover_7a8091aefb07__14[5], 1);digest, err := hashFor(alg, signingInput)
+		if err != nil {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__14[20], 1);
+			return err
+		}
+		_cover_atomic_.AddUint32(&goCover_7a8091aefb07__14[6], 1);if family == "RS" {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__14[21], 1);
+			return rsa.VerifyPKCS1v15(publicKey, cryptoHash(alg), digest, signature)
+		}
+		_cover_atomic_.AddUint32(&goCover_7a8091aefb07__14[7], 1);return rsa.VerifyPSS(publicKey, cryptoHash(alg), digest, signature, &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash})
+	case "ES":_cover_atomic_.AddUint32(&goCover_7a8091aefb07__14[8], 1);
+		publicKey, ok := key.(*ecdsa.PublicKey)
+		if !ok {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__14[22], 1);
+			return fmt.Errorf("algorithm %s requires an ECDSA public key", alg)
+		}
+		_cover_atomic_.AddUint32(&goCover_7a8091aefb07__14[9], 1);digest, err := hashFor(alg, signingInput)
+		if err != nil {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__14[23], 1);
+			return err
+		}
+		_cover_atomic_.AddUint32(&goCover_7a8091aefb07__14[10], 1);curveByteLength := (publicKey.Params().BitSize + 7) / 8
+		if len(signature) != 2*curveByteLength {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__14[24], 1);
+			return errors.New("invalid ECDSA signature length")
+		}
+		_cover_atomic_.AddUint32(&goCover_7a8091aefb07__14[11], 1);half := curveByteLength
+		r := new(big.Int).SetBytes(signature[:half])
+		s := new(big.Int).SetBytes(signature[half:])
+		if !ecdsa.Verify(publicKey, digest, r, s) {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__14[25], 1);
+			return errors.New("ecdsa verification failed")
+		}
+		_cover_atomic_.AddUint32(&goCover_7a8091aefb07__14[12], 1);return nil
+	case "HS":_cover_atomic_.AddUint32(&goCover_7a8091aefb07__14[13], 1);
+		secret, ok := key.([]byte)
+		if !ok {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__14[26], 1);
+			return fmt.Errorf("algorithm %s requires an HMAC secret", alg)
+		}
+		_cover_atomic_.AddUint32(&goCover_7a8091aefb07__14[14], 1);if len(secret) < 32 {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__14[27], 1);
+			return errWeakHMACKey
+		}
+		_cover_atomic_.AddUint32(&goCover_7a8091aefb07__14[15], 1);mac, err := hmacFor(alg, secret, signingInput)
+		if err != nil {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__14[28], 1);
+			return err
+		}
+		_cover_atomic_.AddUint32(&goCover_7a8091aefb07__14[16], 1);if !hmac.Equal(signature, mac) {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__14[29], 1);
+			return errors.New("hmac verification failed")
+		}
+		_cover_atomic_.AddUint32(&goCover_7a8091aefb07__14[17], 1);return nil
+	default:_cover_atomic_.AddUint32(&goCover_7a8091aefb07__14[18], 1);
+		return fmt.Errorf("unsupported algorithm %q", alg)
+	}
+}
+
+func cryptoHash(alg string) crypto.Hash {_cover_atomic_.StoreUint32(&goCover_7a8091aefb07__15[0], 5) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__15[1], goCover_7a8091aefb07_P) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__15[2], 15) ; _cover_atomic_.AddUint32(&goCover_7a8091aefb07__15[3], 1);
+	switch alg {
+	case "RS256", "PS256", "ES256", "HS256":_cover_atomic_.AddUint32(&goCover_7a8091aefb07__15[4], 1);
+		return crypto.SHA256
+	case "RS384", "PS384", "ES384", "HS384":_cover_atomic_.AddUint32(&goCover_7a8091aefb07__15[5], 1);
+		return crypto.SHA384
+	case "RS512", "PS512", "ES512", "HS512":_cover_atomic_.AddUint32(&goCover_7a8091aefb07__15[6], 1);
+		return crypto.SHA512
+	default:_cover_atomic_.AddUint32(&goCover_7a8091aefb07__15[7], 1);
+		return 0
+	}
+}
+
+func hashFor(alg string, input []byte) ([]byte, error) {_cover_atomic_.StoreUint32(&goCover_7a8091aefb07__16[0], 6) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__16[1], goCover_7a8091aefb07_P) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__16[2], 16) ; _cover_atomic_.AddUint32(&goCover_7a8091aefb07__16[3], 1);
+	var hasher hash.Hash
+	switch cryptoHash(alg) {
+	case crypto.SHA256:_cover_atomic_.AddUint32(&goCover_7a8091aefb07__16[5], 1);
+		hasher = sha256.New()
+	case crypto.SHA384:_cover_atomic_.AddUint32(&goCover_7a8091aefb07__16[6], 1);
+		hasher = sha512.New384()
+	case crypto.SHA512:_cover_atomic_.AddUint32(&goCover_7a8091aefb07__16[7], 1);
+		hasher = sha512.New()
+	default:_cover_atomic_.AddUint32(&goCover_7a8091aefb07__16[8], 1);
+		return nil, fmt.Errorf("unsupported algorithm %q", alg)
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__16[4], 1);hasher.Write(input)
+	return hasher.Sum(nil), nil
+}
+
+func hmacFor(alg string, secret, input []byte) ([]byte, error) {_cover_atomic_.StoreUint32(&goCover_7a8091aefb07__17[0], 6) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__17[1], goCover_7a8091aefb07_P) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__17[2], 17) ; _cover_atomic_.AddUint32(&goCover_7a8091aefb07__17[3], 1);
+	var hasher func() hash.Hash
+	switch cryptoHash(alg) {
+	case crypto.SHA256:_cover_atomic_.AddUint32(&goCover_7a8091aefb07__17[5], 1);
+		hasher = sha256.New
+	case crypto.SHA384:_cover_atomic_.AddUint32(&goCover_7a8091aefb07__17[6], 1);
+		hasher = sha512.New384
+	case crypto.SHA512:_cover_atomic_.AddUint32(&goCover_7a8091aefb07__17[7], 1);
+		hasher = sha512.New
+	default:_cover_atomic_.AddUint32(&goCover_7a8091aefb07__17[8], 1);
+		return nil, fmt.Errorf("unsupported algorithm %q", alg)
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__17[4], 1);mac := hmac.New(hasher, secret)
+	mac.Write(input)
+	return mac.Sum(nil), nil
+}
+
+// Signer signs JWTs produced by the STS.
+type Signer interface {
+	Algorithm() string
+	KeyID() string
+	Sign(input []byte) ([]byte, error)
+}
+
+// RSASigner implements PKCS#1 v1.5 RSA signing (RS256/RS384/RS512).
+type RSASigner struct {
+	PrivateKey *rsa.PrivateKey
+	Alg        string
+	Kid        string
+}
+
+func (s RSASigner) Algorithm() string {_cover_atomic_.StoreUint32(&goCover_7a8091aefb07__18[0], 1) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__18[1], goCover_7a8091aefb07_P) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__18[2], 18) ; _cover_atomic_.AddUint32(&goCover_7a8091aefb07__18[3], 1); return s.Alg }
+func (s RSASigner) KeyID() string     {_cover_atomic_.StoreUint32(&goCover_7a8091aefb07__19[0], 1) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__19[1], goCover_7a8091aefb07_P) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__19[2], 19) ; _cover_atomic_.AddUint32(&goCover_7a8091aefb07__19[3], 1); return s.Kid }
+
+func (s RSASigner) Sign(input []byte) ([]byte, error) {_cover_atomic_.StoreUint32(&goCover_7a8091aefb07__20[0], 3) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__20[1], goCover_7a8091aefb07_P) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__20[2], 20) ; _cover_atomic_.AddUint32(&goCover_7a8091aefb07__20[3], 1);
+	digest, err := hashFor(s.Alg, input)
+	if err != nil {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__20[5], 1);
+		return nil, err
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__20[4], 1);return rsa.SignPKCS1v15(rand.Reader, s.PrivateKey, cryptoHash(s.Alg), digest)
+}
+
+// ECDSASigner implements ECDSA signing (ES256/ES384/ES512).
+type ECDSASigner struct {
+	PrivateKey *ecdsa.PrivateKey
+	Alg        string
+	Kid        string
+}
+
+func (s ECDSASigner) Algorithm() string {_cover_atomic_.StoreUint32(&goCover_7a8091aefb07__21[0], 1) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__21[1], goCover_7a8091aefb07_P) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__21[2], 21) ; _cover_atomic_.AddUint32(&goCover_7a8091aefb07__21[3], 1); return s.Alg }
+func (s ECDSASigner) KeyID() string     {_cover_atomic_.StoreUint32(&goCover_7a8091aefb07__22[0], 1) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__22[1], goCover_7a8091aefb07_P) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__22[2], 22) ; _cover_atomic_.AddUint32(&goCover_7a8091aefb07__22[3], 1); return s.Kid }
+
+func (s ECDSASigner) Sign(input []byte) ([]byte, error) {_cover_atomic_.StoreUint32(&goCover_7a8091aefb07__23[0], 5) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__23[1], goCover_7a8091aefb07_P) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__23[2], 23) ; _cover_atomic_.AddUint32(&goCover_7a8091aefb07__23[3], 1);
+	digest, err := hashFor(s.Alg, input)
+	if err != nil {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__23[6], 1);
+		return nil, err
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__23[4], 1);r, sValue, err := ecdsa.Sign(rand.Reader, s.PrivateKey, digest)
+	if err != nil {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__23[7], 1);
+		return nil, err
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__23[5], 1);curveByteLength := (s.PrivateKey.Params().BitSize + 7) / 8
+	signature := make([]byte, 2*curveByteLength)
+	r.FillBytes(signature[:curveByteLength])
+	sValue.FillBytes(signature[curveByteLength:])
+	return signature, nil
+}
+
+// HMACSigner implements symmetric JWT signing (HS256/HS384/HS512).
+type HMACSigner struct {
+	Secret []byte
+	Alg    string
+	Kid    string
+}
+
+func (s HMACSigner) Algorithm() string {_cover_atomic_.StoreUint32(&goCover_7a8091aefb07__24[0], 1) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__24[1], goCover_7a8091aefb07_P) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__24[2], 24) ; _cover_atomic_.AddUint32(&goCover_7a8091aefb07__24[3], 1); return s.Alg }
+func (s HMACSigner) KeyID() string     {_cover_atomic_.StoreUint32(&goCover_7a8091aefb07__25[0], 1) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__25[1], goCover_7a8091aefb07_P) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__25[2], 25) ; _cover_atomic_.AddUint32(&goCover_7a8091aefb07__25[3], 1); return s.Kid }
+
+func (s HMACSigner) Sign(input []byte) ([]byte, error) {_cover_atomic_.StoreUint32(&goCover_7a8091aefb07__26[0], 3) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__26[1], goCover_7a8091aefb07_P) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__26[2], 26) ; _cover_atomic_.AddUint32(&goCover_7a8091aefb07__26[3], 1);
+	if len(s.Secret) < 32 {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__26[5], 1);
+		return nil, errWeakHMACKey
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__26[4], 1);return hmacFor(s.Alg, s.Secret, input)
+}
+
+// Issue builds and signs a compact JWT from claims.
+func Issue(signer Signer, claims Claims) (string, error) {_cover_atomic_.StoreUint32(&goCover_7a8091aefb07__27[0], 7) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__27[1], goCover_7a8091aefb07_P) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__27[2], 27) ; _cover_atomic_.AddUint32(&goCover_7a8091aefb07__27[3], 1);
+	header := Header{Algorithm: signer.Algorithm(), Type: "JWT", KeyID: signer.KeyID()}
+	headerBytes, err := json.Marshal(header)
+	if err != nil {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__27[7], 1);
+		return "", err
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__27[4], 1);payloadBytes, err := json.Marshal(claims)
+	if err != nil {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__27[8], 1);
+		return "", err
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__27[5], 1);encoder := base64.RawURLEncoding
+	signingInput := encoder.EncodeToString(headerBytes) + "." + encoder.EncodeToString(payloadBytes)
+	signature, err := signer.Sign([]byte(signingInput))
+	if err != nil {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__27[9], 1);
+		return "", err
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__27[6], 1);return signingInput + "." + encoder.EncodeToString(signature), nil
+}
+
+// KeyResolver locates verification keys for an incoming JWT. The key kind
+// must match the token algorithm: *rsa.PublicKey, *ecdsa.PublicKey or []byte.
+type KeyResolver interface {
+	ResolveKey(ctx context.Context, keyID, alg string, claims Claims) (any, error)
+}
+
+// StaticKeyResolver is an in-memory KeyResolver keyed by kid and issuer.
+type StaticKeyResolver struct {
+	byKid    map[string]any
+	byIssuer map[string]any
+	fallback any
+}
+
+// NewStaticKeyResolver creates an empty static resolver.
+func NewStaticKeyResolver() *StaticKeyResolver {_cover_atomic_.StoreUint32(&goCover_7a8091aefb07__28[0], 1) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__28[1], goCover_7a8091aefb07_P) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__28[2], 28) ; _cover_atomic_.AddUint32(&goCover_7a8091aefb07__28[3], 1);
+	return &StaticKeyResolver{byKid: map[string]any{}, byIssuer: map[string]any{}}
+}
+
+// RegisterKey binds key to keyID.
+func (r *StaticKeyResolver) RegisterKey(keyID string, key any) {_cover_atomic_.StoreUint32(&goCover_7a8091aefb07__29[0], 1) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__29[1], goCover_7a8091aefb07_P) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__29[2], 29) ; _cover_atomic_.AddUint32(&goCover_7a8091aefb07__29[3], 1);
+	r.byKid[keyID] = key
+}
+
+// RegisterIssuerKey binds key to every token issued by issuer.
+func (r *StaticKeyResolver) RegisterIssuerKey(issuer string, key any) {_cover_atomic_.StoreUint32(&goCover_7a8091aefb07__30[0], 1) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__30[1], goCover_7a8091aefb07_P) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__30[2], 30) ; _cover_atomic_.AddUint32(&goCover_7a8091aefb07__30[3], 1);
+	r.byIssuer[issuer] = key
+}
+
+// SetFallbackKey registers a key used when no kid/issuer match exists.
+func (r *StaticKeyResolver) SetFallbackKey(key any) {_cover_atomic_.StoreUint32(&goCover_7a8091aefb07__31[0], 1) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__31[1], goCover_7a8091aefb07_P) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__31[2], 31) ; _cover_atomic_.AddUint32(&goCover_7a8091aefb07__31[3], 1);
+	r.fallback = key
+}
+
+// ResolveKey implements KeyResolver.
+func (r *StaticKeyResolver) ResolveKey(_ context.Context, keyID, _ string, claims Claims) (any, error) {_cover_atomic_.StoreUint32(&goCover_7a8091aefb07__32[0], 8) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__32[1], goCover_7a8091aefb07_P) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__32[2], 32) ; _cover_atomic_.AddUint32(&goCover_7a8091aefb07__32[3], 1);
+	if keyID != "" {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__32[7], 1);
+		if key, ok := r.byKid[keyID]; ok {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__32[8], 1);
+			return key, nil
+		}
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__32[4], 1);if key, ok := r.byIssuer[claims.Issuer]; ok {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__32[9], 1);
+		return key, nil
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__32[5], 1);if r.fallback != nil {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__32[10], 1);
+		return r.fallback, nil
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__32[6], 1);return nil, fmt.Errorf("no key registered for kid %q issuer %q", keyID, claims.Issuer)
+}
+
+var _ = _cover_atomic_.LoadUint32

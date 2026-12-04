@@ -1,0 +1,72 @@
+//line /Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28eVLftXrzy/workspace/sts/errors.go:1:1
+package sts; import _cover_atomic_ "sync/atomic"
+
+import (
+	"errors"
+	"fmt"
+)
+
+// RFC 8693 token exchange grant type.
+const GrantTypeTokenExchange = "urn:ietf:params:oauth:grant-type:token-exchange"
+
+// Token type URIs accepted and emitted by the service.
+const (
+	TokenTypeAccessToken = "urn:ietf:params:oauth:token-type:access_token"
+	TokenTypeIDToken     = "urn:ietf:params:oauth:token-type:id_token"
+	TokenTypeRefresh     = "urn:ietf:params:oauth:token-type:refresh_token"
+)
+
+// Exchange modes derived from the request shape (RFC 8693 Section 1.2).
+const (
+	ModeDelegation    = "delegation"
+	ModeImpersonation = "impersonation"
+	ModeSelf          = "self"
+)
+
+// RFC 6749 / 8693 error codes.
+const (
+	ErrInvalidRequest       = "invalid_request"
+	ErrInvalidToken         = "invalid_token"
+	ErrInvalidScope         = "invalid_scope"
+	ErrAccessDenied         = "access_denied"
+	ErrUnsupportedGrantType = "unsupported_grant_type"
+	ErrUnsupportedTokenType = "unsupported_token_type"
+	ErrServerError          = "server_error"
+)
+
+// Error is a token-exchange error carrying an OAuth error code and a
+// human-readable description. It implements the error and Unwrap contracts.
+type Error struct {
+	Code        string
+	Description string
+	Cause       error
+}
+
+func (e *Error) Error() string {_cover_atomic_.StoreUint32(&goCover_7a8091aefb07__6[0], 3) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__6[1], goCover_7a8091aefb07_P) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__6[2], 6) ; _cover_atomic_.AddUint32(&goCover_7a8091aefb07__6[3], 1);
+	if e.Cause != nil {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__6[5], 1);
+		return fmt.Sprintf("sts: %s: %s: %v", e.Code, e.Description, e.Cause)
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__6[4], 1);return fmt.Sprintf("sts: %s: %s", e.Code, e.Description)
+}
+
+func (e *Error) Unwrap() error {_cover_atomic_.StoreUint32(&goCover_7a8091aefb07__7[0], 1) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__7[1], goCover_7a8091aefb07_P) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__7[2], 7) ; _cover_atomic_.AddUint32(&goCover_7a8091aefb07__7[3], 1); return e.Cause }
+
+func stsError(code, description string) *Error {_cover_atomic_.StoreUint32(&goCover_7a8091aefb07__8[0], 1) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__8[1], goCover_7a8091aefb07_P) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__8[2], 8) ; _cover_atomic_.AddUint32(&goCover_7a8091aefb07__8[3], 1);
+	return &Error{Code: code, Description: description}
+}
+
+func wrapError(code, description string, cause error) *Error {_cover_atomic_.StoreUint32(&goCover_7a8091aefb07__9[0], 1) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__9[1], goCover_7a8091aefb07_P) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__9[2], 9) ; _cover_atomic_.AddUint32(&goCover_7a8091aefb07__9[3], 1);
+	return &Error{Code: code, Description: description, Cause: cause}
+}
+
+// ErrorCode extracts the OAuth error code from err, or ErrServerError when
+// err is not an sts error.
+func ErrorCode(err error) string {_cover_atomic_.StoreUint32(&goCover_7a8091aefb07__10[0], 3) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__10[1], goCover_7a8091aefb07_P) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__10[2], 10) ; _cover_atomic_.AddUint32(&goCover_7a8091aefb07__10[3], 1);
+	var se *Error
+	if errors.As(err, &se) {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__10[5], 1);
+		return se.Code
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__10[4], 1);return ErrServerError
+}
+
+var _ = _cover_atomic_.LoadUint32

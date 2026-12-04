@@ -1,0 +1,110 @@
+//line /Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28eVLftXrzy/workspace/sts/claims.go:1:1
+package sts; import _cover_atomic_ "sync/atomic"
+
+import (
+	"encoding/json"
+	"time"
+)
+
+// NumericDate is a JSON numeric date (seconds since the Unix epoch) as used
+// by JWT registered claims such as exp and nbf (RFC 7519 Section 2).
+type NumericDate struct {
+	Time  time.Time
+	Valid bool
+}
+
+func (n NumericDate) MarshalJSON() ([]byte, error) {_cover_atomic_.StoreUint32(&goCover_7a8091aefb07__0[0], 3) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__0[1], goCover_7a8091aefb07_P) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__0[2], 0) ; _cover_atomic_.AddUint32(&goCover_7a8091aefb07__0[3], 1);
+	if !n.Valid {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__0[5], 1);
+		return []byte("null"), nil
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__0[4], 1);return json.Marshal(n.Time.Unix())
+}
+
+func (n *NumericDate) UnmarshalJSON(data []byte) error {_cover_atomic_.StoreUint32(&goCover_7a8091aefb07__1[0], 7) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__1[1], goCover_7a8091aefb07_P) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__1[2], 1) ; _cover_atomic_.AddUint32(&goCover_7a8091aefb07__1[3], 1);
+	if string(data) == "null" {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__1[7], 1);
+		n.Valid = false
+		return nil
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__1[4], 1);var raw json.Number
+	if err := json.Unmarshal(data, &raw); err != nil {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__1[8], 1);
+		return err
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__1[5], 1);seconds, err := raw.Int64()
+	if err != nil {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__1[9], 1);
+		return err
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__1[6], 1);n.Time = time.Unix(seconds, 0).UTC()
+	n.Valid = true
+	return nil
+}
+
+// Audience is the JWT aud claim, which may be a single string or an array.
+type Audience []string
+
+func (a Audience) MarshalJSON() ([]byte, error) {_cover_atomic_.StoreUint32(&goCover_7a8091aefb07__2[0], 4) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__2[1], goCover_7a8091aefb07_P) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__2[2], 2) ; _cover_atomic_.AddUint32(&goCover_7a8091aefb07__2[3], 1);
+	switch len(a) {
+	case 0:_cover_atomic_.AddUint32(&goCover_7a8091aefb07__2[4], 1);
+		return []byte("null"), nil
+	case 1:_cover_atomic_.AddUint32(&goCover_7a8091aefb07__2[5], 1);
+		return json.Marshal(a[0])
+	default:_cover_atomic_.AddUint32(&goCover_7a8091aefb07__2[6], 1);
+		return json.Marshal([]string(a))
+	}
+}
+
+func (a *Audience) UnmarshalJSON(data []byte) error {_cover_atomic_.StoreUint32(&goCover_7a8091aefb07__3[0], 7) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__3[1], goCover_7a8091aefb07_P) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__3[2], 3) ; _cover_atomic_.AddUint32(&goCover_7a8091aefb07__3[3], 1);
+	if string(data) == "null" {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__3[7], 1);
+		*a = nil
+		return nil
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__3[4], 1);var single string
+	if err := json.Unmarshal(data, &single); err == nil {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__3[8], 1);
+		*a = Audience{single}
+		return nil
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__3[5], 1);var many []string
+	if err := json.Unmarshal(data, &many); err != nil {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__3[9], 1);
+		return err
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__3[6], 1);*a = Audience(many)
+	return nil
+}
+
+// Contains reports whether the audience list contains value.
+func (a Audience) Contains(value string) bool {_cover_atomic_.StoreUint32(&goCover_7a8091aefb07__4[0], 4) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__4[1], goCover_7a8091aefb07_P) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__4[2], 4) ; _cover_atomic_.AddUint32(&goCover_7a8091aefb07__4[3], 1);
+	for _, entry := range a {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__4[5], 1);
+		if entry == value {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__4[6], 1);
+			return true
+		}
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__4[4], 1);return false
+}
+
+// Actor is the JWT act claim (RFC 8693 Section 4.1) describing the chain of
+// delegated actors. Nested actors live in the inner Actor field.
+type Actor struct {
+	Sub    string `json:"sub"`
+	Tenant string `json:"tenant,omitempty"`
+	Actor  *Actor `json:"act,omitempty"`
+}
+
+// Claims is the set of JWT claims understood and produced by the STS.
+type Claims struct {
+	Issuer    string      `json:"iss"`
+	Subject   string      `json:"sub"`
+	Audience  Audience    `json:"aud"`
+	Expiry    NumericDate `json:"exp"`
+	NotBefore NumericDate `json:"nbf,omitempty"`
+	IssuedAt  NumericDate `json:"iat,omitempty"`
+	JWTID     string      `json:"jti,omitempty"`
+	Scope     string      `json:"scope,omitempty"`
+	Tenant    string      `json:"tenant,omitempty"`
+	Actor     *Actor      `json:"act,omitempty"`
+}
+
+// Scopes returns the space-delimited scope claim as a slice.
+func (c Claims) Scopes() []string {_cover_atomic_.StoreUint32(&goCover_7a8091aefb07__5[0], 1) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__5[1], goCover_7a8091aefb07_P) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__5[2], 5) ; _cover_atomic_.AddUint32(&goCover_7a8091aefb07__5[3], 1);
+	return splitScopes(c.Scope)
+}
+
+var _ = _cover_atomic_.LoadUint32

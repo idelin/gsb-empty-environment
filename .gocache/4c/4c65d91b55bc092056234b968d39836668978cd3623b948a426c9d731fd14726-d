@@ -1,0 +1,5 @@
+./delegation_test.go
+./exchange_test.go
+./impersonation_test.go
+./jwt_test.go
+./sts_test.go

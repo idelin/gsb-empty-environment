@@ -1,0 +1,377 @@
+//line /Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28eVLftXrzy/workspace/sts/service.go:1:1
+package sts; import _cover_atomic_ "sync/atomic"
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"strings"
+	"time"
+)
+
+// Caller is the authenticated principal invoking the STS, derived from the
+// transport-layer authentication (mTLS identity, authenticated session...).
+type Caller struct {
+	Subject string
+	Tenant  string
+}
+
+// Config configures a Service.
+type Config struct {
+	// Issuer is placed in the iss claim of every issued token.
+	Issuer string
+	// Signer signs issued tokens.
+	Signer Signer
+	// KeyResolver verifies incoming subject and actor tokens.
+	KeyResolver KeyResolver
+	// Policy stores explicit delegation/impersonation grants. It may be nil
+	// only when the service is never used for actor- or caller-driven flows.
+	Policy Policy
+	// MaxDelegationDepth bounds the number of nested act entries. Zero or
+	// negative values default to 4.
+	MaxDelegationDepth int
+	// ExpectedAudience is required in every incoming token's aud claim.
+	ExpectedAudience []string
+	// ClockSkew tolerates clock differences during exp/nbf checks.
+	ClockSkew time.Duration
+	// Now overrides wall-clock time, primarily for tests.
+	Now func() time.Time
+}
+
+// Service implements RFC 8693 token exchange with zero-trust delegation and
+// strict permission attenuation.
+type Service struct {
+	config Config
+}
+
+// NewService validates and constructs a Service from config.
+func NewService(config Config) (*Service, error) {_cover_atomic_.StoreUint32(&goCover_7a8091aefb07__45[0], 12) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__45[1], goCover_7a8091aefb07_P) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__45[2], 45) ; _cover_atomic_.AddUint32(&goCover_7a8091aefb07__45[3], 1);
+	if config.Issuer == "" {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__45[9], 1);
+		return nil, stsError(ErrServerError, "sts issuer is required")
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__45[4], 1);if config.Signer == nil {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__45[10], 1);
+		return nil, stsError(ErrServerError, "signer is required")
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__45[5], 1);if config.KeyResolver == nil {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__45[11], 1);
+		return nil, stsError(ErrServerError, "key resolver is required")
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__45[6], 1);if config.MaxDelegationDepth <= 0 {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__45[12], 1);
+		config.MaxDelegationDepth = 4
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__45[7], 1);if config.Now == nil {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__45[13], 1);
+		config.Now = func() time.Time {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__45[14], 1); return time.Now().UTC() }
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__45[8], 1);return &Service{config: config}, nil
+}
+
+// ExchangeResponse is the successful token exchange result.
+type ExchangeResponse struct {
+	// Mode is delegation, impersonation or self.
+	Mode string
+	// RawToken is the signed compact JWT.
+	RawToken string
+	// Claims are the claims embedded in RawToken.
+	Claims Claims
+	// IssuedTokenType is the token type URI.
+	IssuedTokenType string
+	// ExpiresIn is the token lifetime in seconds.
+	ExpiresIn int64
+}
+
+// Exchange performs a full RFC 8693 exchange. caller may be nil for purely
+// token-driven flows; delegation and impersonation require an authenticated
+// caller principal.
+func (s *Service) Exchange(ctx context.Context, request ExchangeRequest, caller *Caller) (*ExchangeResponse, error) {_cover_atomic_.StoreUint32(&goCover_7a8091aefb07__46[0], 52) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__46[1], goCover_7a8091aefb07_P) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__46[2], 46) ; _cover_atomic_.AddUint32(&goCover_7a8091aefb07__46[3], 1);
+	if err := request.Validate(); err != nil {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__46[14], 1);
+		return nil, err
+	}
+
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__46[4], 1);verifyOptions := VerifyOptions{
+		ExpectedAudience: s.config.ExpectedAudience,
+		ClockSkew:        s.config.ClockSkew,
+		Now:              s.config.Now,
+	}
+	subject, err := Verify(ctx, request.SubjectToken, s.config.KeyResolver, verifyOptions)
+	if err != nil {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__46[15], 1);
+		return nil, err
+	}
+
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__46[5], 1);var actor *VerifiedToken
+	mode := ModeSelf
+	if request.ActorToken != "" {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__46[16], 1);
+		mode = ModeDelegation
+		actor, err = Verify(ctx, request.ActorToken, s.config.KeyResolver, verifyOptions)
+		if err != nil {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__46[17], 1);
+			return nil, err
+		}
+	} else{ _cover_atomic_.AddUint32(&goCover_7a8091aefb07__46[18], 1);if caller != nil && caller.Subject != "" && caller.Subject != subject.Claims.Subject {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__46[19], 1);
+		mode = ModeImpersonation
+	}}
+
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__46[6], 1);subjectTenant := effectiveTenant(subject.Claims)
+	var actorChain *Actor
+
+	switch mode {
+	case ModeDelegation:_cover_atomic_.AddUint32(&goCover_7a8091aefb07__46[20], 1);
+		if caller == nil || caller.Subject == "" {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__46[33], 1);
+			return nil, stsError(ErrAccessDenied, "delegation requires an authenticated caller")
+		}
+		_cover_atomic_.AddUint32(&goCover_7a8091aefb07__46[21], 1);if actor == nil {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__46[34], 1);
+			return nil, stsError(ErrServerError, "delegation mode requires an actor token")
+		}
+		_cover_atomic_.AddUint32(&goCover_7a8091aefb07__46[22], 1);actorTenant := effectiveTenant(actor.Claims)
+		if err := s.requireGrant(ctx, caller.Subject, actorTenant, false, nil); err != nil {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__46[35], 1);
+			return nil, err
+		}
+		_cover_atomic_.AddUint32(&goCover_7a8091aefb07__46[23], 1);if actorTenant != subjectTenant {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__46[36], 1);
+			return nil, stsError(ErrAccessDenied, "cross-tenant delegation is forbidden")
+		}
+		_cover_atomic_.AddUint32(&goCover_7a8091aefb07__46[24], 1);if tenantOfCaller(caller) != subjectTenant {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__46[37], 1);
+			return nil, stsError(ErrAccessDenied, "caller tenant does not match the subject token tenant")
+		}
+		_cover_atomic_.AddUint32(&goCover_7a8091aefb07__46[25], 1);actorChain, err = buildActorChain(actor.Claims, subject.Claims.Actor, s.config.MaxDelegationDepth)
+		if err != nil {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__46[38], 1);
+			return nil, err
+		}
+	case ModeImpersonation:_cover_atomic_.AddUint32(&goCover_7a8091aefb07__46[26], 1);
+		if caller == nil || caller.Subject == "" {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__46[39], 1);
+			return nil, stsError(ErrAccessDenied, "impersonation requires an authenticated caller")
+		}
+		_cover_atomic_.AddUint32(&goCover_7a8091aefb07__46[27], 1);targetSubject := request.RequestedSubject
+		if targetSubject == "" {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__46[40], 1);
+			targetSubject = subject.Claims.Subject
+		}
+		_cover_atomic_.AddUint32(&goCover_7a8091aefb07__46[28], 1);if targetSubject != subject.Claims.Subject {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__46[41], 1);
+			return nil, stsError(ErrAccessDenied, "requested_subject does not match the subject_token subject")
+		}
+		_cover_atomic_.AddUint32(&goCover_7a8091aefb07__46[29], 1);if tenantOfCaller(caller) != subjectTenant {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__46[42], 1);
+			return nil, stsError(ErrAccessDenied, "cross-tenant impersonation is forbidden")
+		}
+		_cover_atomic_.AddUint32(&goCover_7a8091aefb07__46[30], 1);if err := s.requireGrant(ctx, caller.Subject, subjectTenant, true, nil); err != nil {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__46[43], 1);
+			return nil, err
+		}
+		_cover_atomic_.AddUint32(&goCover_7a8091aefb07__46[31], 1);if !s.grantPermits(ctx, caller.Subject, subjectTenant, targetSubject) {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__46[44], 1);
+			return nil, stsError(ErrAccessDenied, "no explicit impersonation grant for target subject")
+		}
+	case ModeSelf:_cover_atomic_.AddUint32(&goCover_7a8091aefb07__46[32], 1);
+		if caller != nil && caller.Subject != "" && tenantOfCaller(caller) != subjectTenant {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__46[45], 1);
+			return nil, stsError(ErrAccessDenied, "cross-tenant subject token use is forbidden")
+		}
+	}
+
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__46[7], 1);scopes, err := attenuateScopes(subject.Claims, request.RequestedScopes)
+	if err != nil {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__46[46], 1);
+		return nil, err
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__46[8], 1);if mode == ModeImpersonation {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__46[47], 1);
+		grant, ok, lookupErr := s.config.Policy.GrantFor(ctx, caller.Subject, subjectTenant)
+		if lookupErr != nil {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__46[49], 1);
+			return nil, wrapError(ErrServerError, "policy lookup failed", lookupErr)
+		}
+		_cover_atomic_.AddUint32(&goCover_7a8091aefb07__46[48], 1);if !ok || !scopesPermittedByGrant(grant, scopes) {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__46[50], 1);
+			return nil, stsError(ErrAccessDenied, "issued scope is not permitted by impersonation grant")
+		}
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__46[9], 1);audience, err := attenuateAudience(subject.Claims, request)
+	if err != nil {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__46[51], 1);
+		return nil, err
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__46[10], 1);expiry, err := attenuateExpiry(subject.Claims, request, s.config.Now)
+	if err != nil {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__46[52], 1);
+		return nil, err
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__46[11], 1);if err := enforceTokenType(subject.Header, request); err != nil {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__46[53], 1);
+		return nil, err
+	}
+
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__46[12], 1);issuedClaims := Claims{
+		Issuer:   s.config.Issuer,
+		Subject:  subject.Claims.Subject,
+		Audience: Audience(audience),
+		Expiry:   NumericDate{Time: expiry, Valid: true},
+		IssuedAt: NumericDate{Time: s.config.Now(), Valid: true},
+		JWTID:    newJWTID(),
+		Scope:    strings.Join(scopes, " "),
+		Tenant:   subjectTenant,
+		Actor:    actorChain,
+	}
+	raw, err := Issue(s.config.Signer, issuedClaims)
+	if err != nil {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__46[54], 1);
+		return nil, wrapError(ErrServerError, "failed to issue token", err)
+	}
+
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__46[13], 1);return &ExchangeResponse{
+		Mode:            mode,
+		RawToken:        raw,
+		Claims:          issuedClaims,
+		IssuedTokenType: outputTokenType(request),
+		ExpiresIn:       int64(expiry.Sub(s.config.Now()).Seconds()),
+	}, nil
+}
+
+func (s *Service) requireGrant(ctx context.Context, callerSub, tenant string, impersonation bool, scopes []string) error {_cover_atomic_.StoreUint32(&goCover_7a8091aefb07__47[0], 15) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__47[1], goCover_7a8091aefb07_P) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__47[2], 47) ; _cover_atomic_.AddUint32(&goCover_7a8091aefb07__47[3], 1);
+	if s.config.Policy == nil {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__47[9], 1);
+		return stsError(ErrAccessDenied, "no policy store configured")
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__47[4], 1);grant, ok, err := s.config.Policy.GrantFor(ctx, callerSub, tenant)
+	if err != nil {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__47[10], 1);
+		return wrapError(ErrServerError, "policy lookup failed", err)
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__47[5], 1);if !ok {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__47[11], 1);
+		return stsError(ErrAccessDenied, "no grant in target tenant")
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__47[6], 1);if impersonation {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__47[12], 1);
+		if !grant.AllowImpersonate {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__47[15], 1);
+			return stsError(ErrAccessDenied, "grant does not permit impersonation")
+		}
+		_cover_atomic_.AddUint32(&goCover_7a8091aefb07__47[13], 1);if !scopesPermittedByGrant(grant, scopes) {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__47[16], 1);
+			return stsError(ErrAccessDenied, "requested scope is not permitted by impersonation grant")
+		}
+		_cover_atomic_.AddUint32(&goCover_7a8091aefb07__47[14], 1);return nil
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__47[7], 1);if !grant.AllowDelegate {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__47[17], 1);
+		return stsError(ErrAccessDenied, "grant does not permit delegation")
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__47[8], 1);return nil
+}
+
+func (s *Service) grantPermits(ctx context.Context, callerSub, tenant, subject string) bool {_cover_atomic_.StoreUint32(&goCover_7a8091aefb07__48[0], 3) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__48[1], goCover_7a8091aefb07_P) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__48[2], 48) ; _cover_atomic_.AddUint32(&goCover_7a8091aefb07__48[3], 1);
+	grant, ok, err := s.config.Policy.GrantFor(ctx, callerSub, tenant)
+	if err != nil || !ok {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__48[5], 1);
+		return false
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__48[4], 1);return grantPermitsSubject(grant, subject)
+}
+
+// buildActorChain nests the actor token's subject in front of the subject
+// token's existing act chain while detecting cycles and enforcing the depth
+// limit. The outer caller's sub remains the new token's sub; the act chain
+// only records delegated downstream identities.
+func buildActorChain(actorClaims Claims, existing *Actor, maxDepth int) (*Actor, error) {_cover_atomic_.StoreUint32(&goCover_7a8091aefb07__49[0], 13) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__49[1], goCover_7a8091aefb07_P) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__49[2], 49) ; _cover_atomic_.AddUint32(&goCover_7a8091aefb07__49[3], 1);
+	seen := map[string]bool{}
+	for chain := existing; chain != nil; chain = chain.Actor {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__49[8], 1);
+		key := chain.Tenant + "/" + chain.Sub
+		if seen[key] {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__49[10], 1);
+			return nil, stsError(ErrAccessDenied, "circular delegation chain detected in subject token")
+		}
+		_cover_atomic_.AddUint32(&goCover_7a8091aefb07__49[9], 1);seen[key] = true
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__49[4], 1);actorKey := effectiveTenant(actorClaims) + "/" + actorClaims.Subject
+	if seen[actorKey] {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__49[11], 1);
+		return nil, stsError(ErrAccessDenied, "circular delegation detected: actor already present in chain")
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__49[5], 1);for chain := actorClaims.Actor; chain != nil; chain = chain.Actor {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__49[12], 1);
+		key := chain.Tenant + "/" + chain.Sub
+		if seen[key] || key == actorKey {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__49[14], 1);
+			return nil, stsError(ErrAccessDenied, "circular delegation detected across actor token chain")
+		}
+		_cover_atomic_.AddUint32(&goCover_7a8091aefb07__49[13], 1);seen[key] = true
+	}
+
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__49[6], 1);newNode := &Actor{
+		Sub:    actorClaims.Subject,
+		Tenant: effectiveTenant(actorClaims),
+		Actor:  existing,
+	}
+	if chainDepth(newNode) > maxDepth {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__49[15], 1);
+		return nil, stsError(ErrAccessDenied, "maximum delegation depth exceeded")
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__49[7], 1);return newNode, nil
+}
+
+func chainDepth(chain *Actor) int {_cover_atomic_.StoreUint32(&goCover_7a8091aefb07__50[0], 3) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__50[1], goCover_7a8091aefb07_P) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__50[2], 50) ; _cover_atomic_.AddUint32(&goCover_7a8091aefb07__50[3], 1);
+	depth := 0
+	for node := chain; node != nil; node = node.Actor {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__50[5], 1);
+		depth++
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__50[4], 1);return depth
+}
+
+func attenuateScopes(claims Claims, requested []string) ([]string, error) {_cover_atomic_.StoreUint32(&goCover_7a8091aefb07__51[0], 8) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__51[1], goCover_7a8091aefb07_P) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__51[2], 51) ; _cover_atomic_.AddUint32(&goCover_7a8091aefb07__51[3], 1);
+	allowed := map[string]bool{}
+	for _, scope := range claims.Scopes() {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__51[7], 1);
+		allowed[scope] = true
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__51[4], 1);if len(requested) == 0 {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__51[8], 1);
+		return sortedCopy(claims.Scopes()), nil
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__51[5], 1);for _, scope := range requested {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__51[9], 1);
+		if !allowed[scope] {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__51[10], 1);
+			return nil, wrapError(ErrInvalidScope, "requested scope is not held by the subject token", nil)
+		}
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__51[6], 1);return sortedCopy(requested), nil
+}
+
+func attenuateAudience(claims Claims, request ExchangeRequest) ([]string, error) {_cover_atomic_.StoreUint32(&goCover_7a8091aefb07__52[0], 6) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__52[1], goCover_7a8091aefb07_P) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__52[2], 52) ; _cover_atomic_.AddUint32(&goCover_7a8091aefb07__52[3], 1);
+	wanted := uniqueValues(request.RequestedAudiences, request.RequestedResources)
+	if len(wanted) == 0 {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__52[6], 1);
+		return sortedCopy([]string(claims.Audience)), nil
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__52[4], 1);for _, audience := range wanted {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__52[7], 1);
+		if !claims.Audience.Contains(audience) {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__52[8], 1);
+			return nil, stsError(ErrAccessDenied, "requested audience/resource exceeds the subject token audience")
+		}
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__52[5], 1);return sortedCopy(wanted), nil
+}
+
+func attenuateExpiry(claims Claims, request ExchangeRequest, now func() time.Time) (time.Time, error) {_cover_atomic_.StoreUint32(&goCover_7a8091aefb07__53[0], 7) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__53[1], goCover_7a8091aefb07_P) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__53[2], 53) ; _cover_atomic_.AddUint32(&goCover_7a8091aefb07__53[3], 1);
+	original := claims.Expiry.Time
+	if !request.HasRequestedExpiry {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__53[7], 1);
+		return original, nil
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__53[4], 1);if request.RequestedExpiry.After(original) {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__53[8], 1);
+		return time.Time{}, stsError(ErrAccessDenied, "requested expiry extends the subject token lifetime")
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__53[5], 1);if !request.RequestedExpiry.After(now()) {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__53[9], 1);
+		return time.Time{}, stsError(ErrInvalidRequest, "requested expiry is in the past")
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__53[6], 1);return request.RequestedExpiry, nil
+}
+
+func enforceTokenType(header Header, request ExchangeRequest) error {_cover_atomic_.StoreUint32(&goCover_7a8091aefb07__54[0], 5) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__54[1], goCover_7a8091aefb07_P) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__54[2], 54) ; _cover_atomic_.AddUint32(&goCover_7a8091aefb07__54[3], 1);
+	requested := request.RequestedTokenType
+	if requested == "" {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__54[6], 1);
+		return nil
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__54[4], 1);original := request.SubjectTokenType
+	if requested != original {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__54[7], 1);
+		return stsError(ErrUnsupportedTokenType, "illegal token type switch: requested type must match subject token type")
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__54[5], 1);return nil
+}
+
+func outputTokenType(request ExchangeRequest) string {_cover_atomic_.StoreUint32(&goCover_7a8091aefb07__55[0], 3) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__55[1], goCover_7a8091aefb07_P) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__55[2], 55) ; _cover_atomic_.AddUint32(&goCover_7a8091aefb07__55[3], 1);
+	if request.RequestedTokenType != "" {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__55[5], 1);
+		return request.RequestedTokenType
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__55[4], 1);return request.SubjectTokenType
+}
+
+func effectiveTenant(claims Claims) string {_cover_atomic_.StoreUint32(&goCover_7a8091aefb07__56[0], 3) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__56[1], goCover_7a8091aefb07_P) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__56[2], 56) ; _cover_atomic_.AddUint32(&goCover_7a8091aefb07__56[3], 1);
+	if claims.Tenant != "" {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__56[5], 1);
+		return claims.Tenant
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__56[4], 1);return claims.Issuer
+}
+
+func tenantOfCaller(caller *Caller) string {_cover_atomic_.StoreUint32(&goCover_7a8091aefb07__57[0], 5) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__57[1], goCover_7a8091aefb07_P) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__57[2], 57) ; _cover_atomic_.AddUint32(&goCover_7a8091aefb07__57[3], 1);
+	if caller == nil {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__57[6], 1);
+		return ""
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__57[4], 1);if caller.Tenant != "" {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__57[7], 1);
+		return caller.Tenant
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__57[5], 1);return caller.Subject
+}
+
+func newJWTID() string {_cover_atomic_.StoreUint32(&goCover_7a8091aefb07__58[0], 3) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__58[1], goCover_7a8091aefb07_P) ; _cover_atomic_.StoreUint32(&goCover_7a8091aefb07__58[2], 58) ; _cover_atomic_.AddUint32(&goCover_7a8091aefb07__58[3], 1);
+	raw := make([]byte, 16)
+	if _, err := rand.Read(raw); err != nil {_cover_atomic_.AddUint32(&goCover_7a8091aefb07__58[5], 1);
+		return time.Now().UTC().Format(time.RFC3339Nano)
+	}
+	_cover_atomic_.AddUint32(&goCover_7a8091aefb07__58[4], 1);return hex.EncodeToString(raw)
+}
+
+var _ = _cover_atomic_.LoadUint32
