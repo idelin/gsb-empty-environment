@@ -1,0 +1,10 @@
+/build/
+/build-*/
+/fixtures/
+*.o
+*.obj
+*.a
+*.so
+*.dylib
+compile_commands.json
+spirv_audit_unit_fixture.spv
