@@ -1,0 +1,11 @@
+# Build outputs
+/build/
+/build-*/
+
+# Local temporary files
+/.tmp/
+
+# Compiled artifacts
+*.o
+*.a
+*.dSYM/
