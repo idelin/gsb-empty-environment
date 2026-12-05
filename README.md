@@ -1,0 +1,7 @@
+SoC 安全验证平台在建模 Apple Silicon DART（Device Address Resolution Table，`t8020`/`t8110` IOMMU）外设 DMA 隔离机制时，需要严格裁决多流外设借 Stream ID（SID）越界访存、突破 16KB 页内 4KB 子页写保护边界、绕过地址翻译退回旁路模式或利用陈旧 TLB 条目访问已撤销物理页。请为该 C++17 验证平台构建可嵌入的 DART 多流 DMA 隔离仲裁库。
+
+寄存器与二级页表位域模型：1）全局控制寄存器 `CONFIG`（含不可逆硬件锁存位 `LOCK`）、错误捕获寄存器组（`ERROR` 故障类型与 `SID`、`ERROR_ADDR_LO`/`ERROR_ADDR_HI` 故障 IOVA）及 TLB 失效命令寄存器 `TLB_CMD`（支持全清与按 `SID` 精确刷新）；2）每流控制寄存器 `TCR[sid]`（编码 `TRANSLATE_ENABLE`、`BYPASS_DART`、`BYPASS_DAPF` 与写保护开关）及 4 槽位根表基址寄存器 `TTBR[sid][0..3]`（每槽含 `VALID` 位与 L1 页表物理基址）；3）16KB 页粒度二级页表（L1→L2）：64 位 L2 PTE 编码 `VALID`、`NO_READ`、`NO_WRITE`、物理页帧号以及子页保护边界 `SP_START`（2 位起始 4KB 槽）与 `SP_END`（2 位结束 4KB 槽），将单个 16KB 物理页细分为四个 4KB 子槽实施亚页级访问控制。
+
+跨表安全不变量与越权防御：1）流隔离与 `CONFIG.LOCK` 不可逆锁存：外设发起 DMA 时按 `SID` 索引独立 `TCR`/`TTBR`；一旦 `CONFIG.LOCK=1`，任何试图开启 `BYPASS_DART`/`BYPASS_DAPF`、关闭 `TRANSLATE_ENABLE` 或改写受保护 `TTBR` 槽位的寄存器写操作均须被拦截并维持原配置；未启用翻译且未显式允许旁路的 `SID` 一律按默认拒止拦截；2）子页保护（Subpage Protection）精确裁剪：对命中有效 L2 PTE 的事务，除校验 `NO_READ`/`NO_WRITE` 权限外，必须将事务起止偏移换算为页内 4KB 子槽区间并与 `[SP_START, SP_END]` 逐槽比对，禁止 `SP_START > SP_END` 的非法编码，且跨 16KB 页或跨子槽边界的突发访问须按 4KB 粒度拆分校验，任一子槽越界即整笔中止并锁存首个违规 IOVA 与 `SID`；3）TLB 缓存一致性防幽灵访问：库内维护按 `(SID, IOVA_PAGE)` 索引的仿真 TLB，若调用方修改或撤销底层 L2 PTE 后未触发对应 `SID` 或全局 `TLB_CMD` 刷新，须能显式区分陈旧缓存命中与刷新后即时生效的撤权拦截。
+
+代码严格限定使用 C++17 标准库，无外部依赖，可在 macOS 下启用 `-Wall -Wextra` 零告警编译；随库附带自包含单元测试，验证多 `SID` 隔离、`CONFIG.LOCK` 阻断旁路降级、16KB 页内 `SP_START`/`SP_END` 子页越界与跨页突发原子拦截以及 `TLB_CMD` 撤权一致性。
