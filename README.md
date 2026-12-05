@@ -1,0 +1,7 @@
+无线网状路由器守护进程在收发 IPv6 链路本地 Babel 路由报文时，常遭遇跨跳重放与邻居路由劫持，需要一个可嵌入 C++17 控制平面的认证与抗重放组件。组件仅依赖 C++17 标准库，内部自行实现 HMAC-SHA256 与 BLAKE2s-128，供路由守护进程在 UDP 6696 收发路径上直接调用。
+
+协议与线格式严格遵循 RFC 8967 与 RFC 8966：解析 Babel 报文头（Magic 固定 0x42、Version 固定 2、大端 16 位 Body Length），将 Body 之后至报文末尾的字节识别为 Packet Trailer，拒绝 Body Length 越界或非法的 TLV 截断。支持解析并构造四类认证相关 TLV：PC TLV（Type 17，含 32 位大端 Packet Counter 与 0–32 字节变长 Index）、MAC TLV（Type 16，位于 Trailer 中，承载 16 字节 BLAKE2s-128 或 32 字节 HMAC-SHA256 摘要）、Challenge Request TLV（Type 18，承载 0–192 字节 Nonce）以及 Challenge Reply TLV（Type 19）。伪头部计算须严格按 RFC 8967 第 4.1 节拼接源地址、大端源端口、目的地址、大端目的端口（IPv4 按映射规则处理，IPv6 取完整 16 字节），再顺序喂入 Babel 报文头与 Body 全量字节，Trailer 内全部 MAC TLV 均不参与摘要计算，但非 MAC 的 Trailer TLV 若存在须明确拒绝或按规范界定。
+
+密码学与状态机不变量如下：每个接口维护多把活跃密钥以支持平滑轮换，发包时对每把启用发送的密钥生成独立 MAC TLV，收包时采用常量时间比对，只要任一活跃密钥的 MAC 验证通过即视为密码学有效，但同一报文中超过上限（默认 8 个）的 MAC TLV 必须拒绝以防校验放大攻击。每个邻居表项由（接口标识、源地址）唯一索引，记录最近一次已接受的（Index, PC）与挑战状态：收到携带 PC TLV 的已认证报文时，若 Index 与本地缓存一致，仅当新 PC 严格大于缓存 PC 时接受并推进；若 PC 相等、回退或到达 0xFFFFFFFF 后发生未换 Index 的回绕，必须丢弃。若报文中 Index 与本地缓存不同、或本地尚无该邻居记录，不得直接信任报文中的路由更新 TLV，必须丢弃路由载荷并下发包含密码学随机 Nonce 的 Challenge Request，等待邻居在超时窗口内返回同时携带该 Nonce 的 Challenge Reply、新 PC TLV 与有效 MAC 的已认证报文后，方可原子更新邻居（Index, PC）并放行后续路由报文。任何未携带 MAC 或未携带 PC 的报文在强制认证接口上均不可降级放行；Challenge Reply 若缺失对应挂起 Nonce 或重复提交同一 Nonce 必须拒绝。
+
+需通过自包含测试覆盖 RFC 8967 伪头部与双算法 MAC 向量、多密钥轮换窗口验收、PC 单调递增与 32 位上限回绕拦截、邻居重启换 Index 触发挑战-响应完整状态流转、无认证降级报文拒收以及畸形 TLV 长度越界防护，在 macOS 下以 Clang C++17 编译运行全部用例通过。
