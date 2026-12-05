@@ -1,0 +1,139 @@
+Start testing: Dec 06 00:34 CST
+----------------------------------------------------------
+1/5 Testing: crypto_test
+1/5 Test: crypto_test
+Command: "/Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28eVLk5tiUa/workspace/build-asan/crypto_test"
+Directory: /Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28eVLk5tiUa/workspace/build-asan
+"crypto_test" start time: Dec 06 00:34 CST
+Output:
+----------------------------------------------------------
+== crypto: 7 tests ==
+[PASS] sha256_empty_vector
+[PASS] sha256_abc_vector
+[PASS] sha256_long_vector_and_streaming_equivalence
+[PASS] hmac_rfc4231_test_case_one
+[PASS] hmac_rfc4231_long_key
+[PASS] hmac_rfc4231_long_key_and_long_data
+[PASS] constant_time_comparison_detects_single_bit_change
+== crypto: 0 failure(s) ==
+<end of output>
+Test time =   0.21 sec
+----------------------------------------------------------
+Test Passed.
+"crypto_test" end time: Dec 06 00:34 CST
+"crypto_test" time elapsed: 00:00:00
+----------------------------------------------------------
+
+2/5 Testing: header_test
+2/5 Test: header_test
+Command: "/Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28eVLk5tiUa/workspace/build-asan/header_test"
+Directory: /Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28eVLk5tiUa/workspace/build-asan
+"header_test" start time: Dec 06 00:34 CST
+Output:
+----------------------------------------------------------
+== header: 9 tests ==
+[PASS] header_parses_all_fields
+[PASS] header_rejects_truncated_input
+[PASS] header_rejects_bad_protocol_version
+[PASS] header_rejects_length_mismatch
+[PASS] header_rejects_unknown_message_type
+[PASS] header_request_cannot_carry_nonzero_return_code
+[PASS] header_detects_tp_and_sd_identifiers
+[PASS] tp_header_parses_offset_and_more_flag
+[PASS] tp_header_rejects_unaligned_offset
+== header: 0 failure(s) ==
+<end of output>
+Test time =   0.43 sec
+----------------------------------------------------------
+Test Passed.
+"header_test" end time: Dec 06 00:34 CST
+"header_test" time elapsed: 00:00:00
+----------------------------------------------------------
+
+3/5 Testing: tp_test
+3/5 Test: tp_test
+Command: "/Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28eVLk5tiUa/workspace/build-asan/tp_test"
+Directory: /Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28eVLk5tiUa/workspace/build-asan
+"tp_test" start time: Dec 06 00:34 CST
+Output:
+----------------------------------------------------------
+== tp: 13 tests ==
+[PASS] tp_reassembles_three_aligned_fragments
+[PASS] tp_reassembler_rejects_unaligned_offset_directly
+[PASS] tp_reassembles_out_of_order_segments
+[PASS] tp_rejects_overlapping_offsets
+[PASS] tp_rejects_duplicate_segment
+[PASS] tp_rejects_nonzero_reserved_bits
+[PASS] tp_rejects_append_after_final_segment
+[PASS] tp_rejects_first_segment_with_nonzero_offset
+[PASS] tp_final_segment_with_missing_gap_stays_incomplete
+[PASS] tp_rejects_integer_overflow
+[PASS] tp_enforces_fragment_count_budget
+[PASS] tp_enforces_total_byte_budget
+[PASS] tp_manager_rebuilds_complete_datagram
+== tp: 0 failure(s) ==
+<end of output>
+Test time =   0.44 sec
+----------------------------------------------------------
+Test Passed.
+"tp_test" end time: Dec 06 00:34 CST
+"tp_test" time elapsed: 00:00:00
+----------------------------------------------------------
+
+4/5 Testing: sd_test
+4/5 Test: sd_test
+Command: "/Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28eVLk5tiUa/workspace/build-asan/sd_test"
+Directory: /Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28eVLk5tiUa/workspace/build-asan
+"sd_test" start time: Dec 06 00:34 CST
+Output:
+----------------------------------------------------------
+== sd: 11 tests ==
+[PASS] sd_parses_header_entries_options_and_trailer
+[PASS] sd_rejects_nonzero_reserved_bytes
+[PASS] sd_rejects_entries_length_not_multiple_of_16
+[PASS] sd_rejects_unknown_entry_type
+[PASS] sd_rejects_option_running_past_array
+[PASS] sd_rejects_inconsistent_internal_option_length
+[PASS] sd_rejects_entry_option_index_outside_array
+[PASS] sd_rejects_smuggled_trailing_bytes
+[PASS] sd_rejects_missing_authentication_trailer
+[PASS] rpc_session_enforces_monotonic_wrapping_sequence
+[PASS] sd_session_reboot_and_freshness_state_machine
+== sd: 0 failure(s) ==
+<end of output>
+Test time =   0.19 sec
+----------------------------------------------------------
+Test Passed.
+"sd_test" end time: Dec 06 00:34 CST
+"sd_test" time elapsed: 00:00:00
+----------------------------------------------------------
+
+5/5 Testing: gateway_test
+5/5 Test: gateway_test
+Command: "/Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28eVLk5tiUa/workspace/build-asan/gateway_test"
+Directory: /Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28eVLk5tiUa/workspace/build-asan
+"gateway_test" start time: Dec 06 00:34 CST
+Output:
+----------------------------------------------------------
+== gateway: 11 tests ==
+[PASS] gateway_accepts_authenticated_offer
+[PASS] gateway_rejects_forged_tag
+[PASS] gateway_rejects_wrong_key
+[PASS] gateway_rejects_unknown_source
+[PASS] gateway_rejects_unauthorized_offer
+[PASS] gateway_allows_stop_offer_without_new_authorization
+[PASS] gateway_blocks_replayed_sd_after_reboot
+[PASS] gateway_tampered_entry_invalidates_tag
+[PASS] gateway_rpc_session_tracking
+[PASS] gateway_reassembles_tp_sd_then_authenticates
+[PASS] gateway_rejects_tp_overlap_smuggling
+== gateway: 0 failure(s) ==
+<end of output>
+Test time =   0.46 sec
+----------------------------------------------------------
+Test Passed.
+"gateway_test" end time: Dec 06 00:34 CST
+"gateway_test" time elapsed: 00:00:00
+----------------------------------------------------------
+
+End testing: Dec 06 00:34 CST
