@@ -1,0 +1,9 @@
+运营商短消息中心（SMSC）接入外部短消息实体（ESME）时，普遍通过 SMPP v5 二进制长连接投递高敏验证码与金融通知，若边界代理未校验会话绑定状态、报文认证标签与源号码权限，攻击者可劫持会话仿冒银行特服号群发欺诈短信，或重放历史扣费提交包。为 Go 电信信令接入代理实现可导入的 SMPP v5 协议安全校验包，仅使用 Go 标准库（`crypto/hmac`、`crypto/sha256`、`crypto/subtle`、`encoding/binary` 等），直接面向原始 TCP PDU 字节流完成解析与裁决。
+
+SMPP v5 二进制 PDU 与 TLV 编解码：严格解析和构造 16 字节公共头（大端 32 位 `command_length`、`command_id`、`command_status`、`sequence_number`）及核心指令体：`bind_transmitter`（`0x00000002`）、`bind_receiver`（`0x00000001`）、`bind_transceiver`（`0x00000009`）及对应 `*_resp`、`submit_sm`（`0x00000004`）、`deliver_sm`（`0x00000005`）、`enquire_link`（`0x00000015`）与 `unbind`（`0x00000006`）。逐字段校验 C-Octet 以 `0x00` 结尾的字符串长度上限（如 `system_id` <= 16、`source_addr`/`destination_addr` <= 21）、`sm_length` 与 `short_message` 字节数精确匹配，以及尾部变长 TLV 参数列表（2 字节 Tag、2 字节 Length、Value，支持 `message_payload` `0x0424`、`sc_interface_version` `0x0210` 及网关扩展认证 TLV `0x1400`）。拦截 `command_length < 16`、单包超限、缺失终止符 `0x00`、同时携带非空 `short_message` 与 `message_payload` 导致的内容走私以及重复 TLV Tag。
+
+会话绑定状态机与版本防降级：为每条连接维护 `Open -> BoundTX / BoundRX / BoundTRX -> Unbound -> Closed` 状态机。要求绑定阶段 `interface_version` 必须为 `0x50`（SMPP v5.0），在强制安全模式下拒绝降级至 `0x34`（v3.4）或未认证明文会话；未进入对应绑定态前，严禁放行任何 `submit_sm` 或 `deliver_sm`（例如 `BoundRX` 仅允许接收下行，收到上行 `submit_sm` 须返回 `ESME_RINVBNDSTS` 阻断）。绑定凭据校验采用常量时间比对，并对连续鉴权失败触发会话锁定。
+
+逐包 HMAC 完整性、源号码防仿冒与序列号防重放：在强制逐包鉴权策略下，除首个带挑战交换的绑定握手外，每条业务 PDU 必须携带尾部认证 TLV `0x1400`（含 4 字节 KeyID 与 32 字节 HMAC-SHA256），摘要覆盖除认证 TLV 自身外的完整 PDU 头与载荷以及会话绑定阶段协商的 16 字节 `SessionNonce`，接收端常量时间核验。针对每条 `submit_sm`，根据已绑定 `system_id` 的授权策略表严格核对 `source_addr_ton`、`source_addr_npi` 与主叫号段白名单，拦截任意仿冒未授权特服号或空主叫绕过。每个会话维护请求方向的单调 `sequence_number` 抗重放窗口（有效范围 `0x00000001..0x7FFFFFFF`），拒绝 `0` 或最高位为 `1` 的非法序号，拦截重复或过期重放的 `submit_sm`，同时校验 `*_resp` 必须匹配挂起的未确认请求序号。
+
+包内附带自包含 `go test` 测试套件，覆盖粘包拆包与 `short_message`/`message_payload` 走私拦截、SMPP v3.4 版本降级阻断、错态 `BoundRX` 越权提交拒收、HMAC-TLV 篡改与跨会话 `SessionNonce` 重放拦截、未授权主叫号段仿冒拦截以及非法/重复 `sequence_number` 防御。
