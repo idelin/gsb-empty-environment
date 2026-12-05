@@ -1,0 +1,14 @@
+# Build outputs
+/build/
+/build-cmake/
+/build-cmake-fresh/
+*.o
+*.a
+gsb_tests
+gsb_tests_san
+
+# Editor / OS
+.DS_Store
+*.swp
+*.diff
+*.patch
