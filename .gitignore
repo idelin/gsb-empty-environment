@@ -1,0 +1,7 @@
+/build/
+*.o
+*.obj
+*.d
+*.exe
+l2tp_security_tests
+*.san
