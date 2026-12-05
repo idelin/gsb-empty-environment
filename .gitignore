@@ -1,0 +1,5 @@
+/build/
+*.o
+*.obj
+*.tmp
+.DS_Store
