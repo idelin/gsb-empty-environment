@@ -1,1 +1,86 @@
-LSM-Tree 键值存储引擎的传统 Bloom Filter 只能加速点查而完全无法过滤范围查询（`SELECT ... WHERE k BETWEEN a AND b`）。SIGMOD 2018 提出的 SuRF（Succinct Range Filter）将有序键集合压缩为截断的快速简洁 Trie（FST），上层高扇出节点用 LOUDS-Dense 位图编码、下层稀疏节点用 LOUDS-Sparse 编码，并在叶子附加固定位宽的哈希后缀（SuRF-Hash）或真实键后缀（SuRF-Real），实现极低内存占用的零假阴性点查与范围存在性过滤。请用 C++17 实现可嵌入 LSM-Tree SSTable 的 SuRF 过滤器库（零第三方依赖，`-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警）。核心实现须覆盖：1）支持 Rank/Select 常数或对数级查询的紧凑位向量（BitVector）基础结构；2）从严格字典序去重二进制键数组构造混合 FST：按可配置密度比 `sparse_dense_ratio` 确定切分层 `cutoff_level`，上层构建 LOUDS-Dense（`D-Labels`、`D-HasChild`、`D-IsPrefixKey` 三位图），下层构建 LOUDS-Sparse（`S-Labels` 字节数组、`S-HasChild` 与 `S-LOUDS` 节点起始位图，正确处理特殊终止字节 `0xFF` 区分键前缀冲突）；3）支持三种模式：`SuRF-Base`、`SuRF-Hash`（叶子存 k 位键哈希降低点查假阳性）与 `SuRF-Real`（叶子存 k 位真实后续字节同时降低点查与窄范围查询假阳性）；4）完整实现 `LookupKey(k)`、`MoveToKeyGreaterThan(k, inclusive)`、`LookupRange(lo, lo_inc, hi, hi_inc)` 与 `ApproximateCount(lo, hi)`，严格保证对任意实际存在的键或非空范围**绝不产生假阴性（0% False Negatives）**。测试须覆盖前缀包含键、含 `0x00`/`0xFF` 键、全范围边界（开/闭区间）零假阴性验证以及假阳性率统计对比。
+# SuRF: Succinct Range Filter (C++17)
+
+An embeddable, zero-dependency SuRF implementation for LSM-Tree SSTables.
+It supports point filtering and range-existence filtering with **zero false
+negatives**, using a truncated Fast Succinct Trie (FST).
+
+## Layout
+
+- `include/surf/bit_vector.hpp` - compact bit vector with `O(1)` rank and
+  `O(log n)` select.
+- `include/surf/surf.hpp` - public `SuRF` / `RangeFilter` API.
+- `src/surf.cpp` - builder, LOUDS-Dense/LOUDS-Sparse encoder, queries.
+- `tests/test_surf.cpp` - zero-FN and false-positive-rate tests.
+
+## Encoding
+
+Keys are truncated to their shortest unique prefix.  The upper levels are
+encoded by LOUDS-Dense:
+
+- `D-Labels`: 256-bit branch-label bitmap per dense node.
+- `D-HasChild`: 256-bit internal-child bitmap per dense node.
+- `D-IsPrefixKey`: one bit per dense node, marking an exact key at the node.
+- Dense child ids use `rank1(D-HasChild, edge_pos)`; dense-to-sparse
+  transitions use `rank1(D-HasChild, edge_pos) - dense_node_count`.
+
+Lower levels use LOUDS-Sparse:
+
+- `S-Labels`: byte array of labels in level order.
+- `S-HasChild`: one bit per label.
+- `S-LOUDS`: one bit per label, set at each sparse-node start.
+- `S-IsPrefixKey`: one bit per sparse node, used for rank arithmetic.
+- A node that is also an exact key starts with the special byte `0xFF`;
+  a lone real `0xFF` child remains distinguishable.
+
+The cut-off level is the largest `l` satisfying
+`DenseSize(l) * sparse_dense_ratio <= SparseSize(l)` (default ratio `64`).
+
+## Modes
+
+- `SuffixMode::kNone` (`SuRF-Base`): no suffix bits; leaf reach is accepted.
+- `SuffixMode::kHash` (`SuRF-Hash`): stores `hash_suffix_bits` bits of the
+  full-key hash at each leaf.
+- `SuffixMode::kReal` (`SuRF-Real`): stores up to `real_suffix_len` real
+  bytes following the truncated prefix; improves point and narrow-range FPRs.
+
+## API
+
+```cpp
+#include "surf/surf.hpp"
+
+std::vector<std::string> sorted_unique_keys = ...;  // arbitrary binary bytes
+surf::Options options;
+options.mode = surf::SuffixMode::kReal;
+options.real_suffix_len = 2;
+options.sparse_dense_ratio = 32;
+
+surf::SuRF filter(std::move(sorted_unique_keys), options);
+
+bool maybe_present = filter.LookupKey(key);  // false => definitely absent
+bool maybe_in_range =
+    filter.LookupRange(lo, /*lo_inc=*/true, hi, /*hi_inc=*/false);
+
+std::optional<std::string> next = filter.MoveToKeyGreaterThan(key, true);
+std::uint64_t approx_count = filter.ApproximateCount(lo, hi);
+```
+
+Input keys must be strictly sorted and duplicate-free.  Ordering is bytewise
+unsigned lexicographic order.  Returned keys from `MoveToKeyGreaterThan` may be
+truncated prefixes; in `SuRF-Real` mode the known suffix bytes are appended.
+For range filtering, a `true` result may be a false positive, while `false`
+is exact.
+
+## Build and Test
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
+cd build && ctest --output-on-failure
+```
+
+All code compiles with
+`-std=c++17 -Wall -Wextra -Wconversion -Werror`.
+
+The test suite covers prefix keys, empty keys, `0x00`/`0xFF` keys, all
+open/closed range boundaries, multi-level LOUDS-Dense, randomized
+zero-false-negative checks, and Base/Hash/Real FPR comparisons.
