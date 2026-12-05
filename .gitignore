@@ -1,0 +1,12 @@
+build/
+build-*/
+build-san/
+cmake-build-*/
+tools_ref/samples/
+*.o
+*.obj
+*.a
+*.dSYM/
+exfat_scan
+test_exfat_guard
+gen_exfat_samples
