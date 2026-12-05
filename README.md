@@ -1,7 +1,101 @@
-虚拟化存储审计平台在离线挂载前检查共享块设备上的 OCFS2（Oracle Cluster File System 2）磁盘镜像时，需要拦截攻击者精心构造的恶意元数据镜像——例如在 `ocfs2_extent_block` 区段树中制造父子环路、令链式分配器（Chain Allocator）的组描述符物理区间相互重叠，或借由非法 `OCFS2_INLINE_DATA_FL` 标志诱发内核读取越界内存。请为该 C++17 存储审计宿主构建可嵌入的 OCFS2 文件系统静态漏洞检测库。
+# OCFS2 静态漏洞检测库
 
-磁盘二进制结构与校验规范：按小端序解析 OCFS2 核心块结构（块大小 `blocksize` 支持 512/1024/2048/4096 字节，簇大小 `clustersize` 为 4KB–1MB 且必为块大小的 2 的幂次倍）：1）超级块（位于偏移 2 块处的 `ocfs2_dinode`，签名 `"OCFSV2\0\0"`，含 `i_blkno`、`i_clusters`、`s_blocksize_bits`、`s_clustersize_bits`、`s_root_blkno`、`s_system_dir_blkno`、`s_feature_incompat`、`s_feature_ro_compat` 及 `ocfs2_block_check` 元数据 CRC32C/ECC 校验字段）；2）索引节点（`ocfs2_dinode`，签名 `"INODE01\0"`，含 `i_flags`、`i_dyn_features` 如 `OCFS2_INLINE_DATA_FL=0x01`、`i_size`、`i_clusters`、嵌入区 `id2` 互斥联合体：普通文件/目录的 `ocfs2_extent_list`、内联数据 `ocfs2_inline_data` 或链式分配器 `ocfs2_chain_list`）；3）区段块（`ocfs2_extent_block`，签名 `"EXBLK01\0"`，含 `h_blkno`、`h_next_leaf_blk` 及嵌套 `ocfs2_extent_list`：`l_tree_depth`、`l_count`、`l_next_free_rec` 与 `ocfs2_extent_rec` 数组 `{e_cpos, e_int_clusters/e_leaf_clusters, e_blkno}`）；4）链式分配组描述符（`ocfs2_group_desc`，签名 `"GROUP01\0"`，含 `bg_size`、`bg_bits`、`bg_free_bits_count`、`bg_chain`、`bg_blkno`、`bg_next_group` 及分配位图）。内置标准 Castagnoli CRC32C（多项式 `0x82F63B78`）核验启用 `META_ECC` 特性时的块校验和。
+这是一个可嵌入 C++17 存储审计宿主的 OCFS2 离线元数据检测库。它只依赖 C++17
+标准库，不执行挂载、不调用内核，也不会修改镜像。
 
-跨表安全不变量与漏洞检测：1）区段树环路与逻辑有序性：遍历任意 `ocfs2_dinode` 的区段树时，校验子节点 `l_tree_depth` 严格等于父节点深度减 1、已访问块号不重复（拦截环路与自指向）、每条块的自标识 `i_blkno`/`h_blkno` 与实际读取物理块号精确一致；同层 `ocfs2_extent_rec` 的逻辑簇偏移 `e_cpos` 必须严格递增且逻辑区间 `[e_cpos, e_cpos + clusters)` 互不重叠，叶子区段总簇数须与 `i_clusters` 吻合；2）物理区段跨文件重叠与 64 位溢出：校验所有叶子区段映射的物理块区间 `[e_blkno, e_blkno + clusters * blocks_per_cluster)` 无 64 位溢出、不越过总块数、不侵入超级块或系统保留区，且不同非 Refcount 文件之间严禁共享重叠物理块；3）内联数据越界与互斥标志冲突：当 `OCFS2_INLINE_DATA_FL` 置位时，`id_count` 不得超过 `blocksize - offsetof(id2.i_data.id_data)`，`i_size` 必须 `<= id_count` 且 `i_clusters == 0`，同时严禁与其他不兼容特性（如已有外部区段或链式分配标志）并存；4）链式分配器（`ocfs2_chain_list`）与组位图一致性：遍历每条 `c_blkno -> bg_next_group` 链表检测环路与 `bg_chain` 错配，验证各 `ocfs2_group_desc` 管辖的物理块区间互不重叠，且 `bg_free_bits_count` 与位图中实际零比特数完全一致，同时校验 `bg_bits <= bg_size * 8`。
+## 能力范围
 
-交付物严格基于 C++17 标准库，无第三方依赖，可在 macOS 下以 `-Wall -Wextra` 零告警编译，并附带自包含测试集覆盖合法 OCFS2 镜像、区段树深度倒挂与环路、跨文件物理块重叠、内联数据 `i_size` 越界、组链表环路及位图空闲计数篡改检测。
+- 在 `2 * blocksize` 偏移探测超级块，支持 512、1024、2048、4096 字节块大小。
+- 校验 4KB 到 1MB、且为块大小 2 的幂次倍的簇大小。
+- 按小端序解析 `ocfs2_dinode`、`ocfs2_extent_list`、`ocfs2_extent_block`、
+  `ocfs2_chain_list`、`ocfs2_group_desc` 与内联数据。
+- 启用 `META_ECC` 时，用多项式 `0x82F63B78` 的 Castagnoli CRC32C 校验元数据块。
+  计算时把块内 8 字节 `ocfs2_block_check` 字段清零，存储值按 32 位小端比较。
+- 扫描根目录、系统目录、所有 `INODE01` 候选块，以及调用方额外指定的 inode。
+- 检测区段树深度倒挂、重复/自指节点、逻辑簇逆序与重叠、叶簇总数不符。
+- 检测物理区间 64 位溢出、越界、侵入元数据/保留块，以及非 Refcount 文件间重叠。
+- 检测内联数据计数/大小/簇数字段冲突和分配标志冲突。
+- 检测链式分配器组链环路、`bg_chain` 错配、组物理区间重叠、位图容量错误和自由位数篡改。
+
+## 构建与测试
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
+
+库目标为静态库 `ocfs2_audit`，公共头文件位于 `include/ocfs2/`。
+库和测试均以 `-Wall -Wextra` 编译。
+
+如果 macOS 上的 `/usr/bin/ar` 因未配置 Xcode 工具链而不可用，可显式指定自带
+Command Line Tools 的归档器：
+
+```sh
+cmake -S . -B build \
+  -DCMAKE_AR=/Library/Developer/CommandLineTools/usr/bin/ar \
+  -DCMAKE_RANLIB=/Library/Developer/CommandLineTools/usr/bin/ranlib
+```
+
+## 基本用法
+
+```cpp
+#include "ocfs2/ocfs2_audit.h"
+
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <vector>
+
+int main() {
+    std::ifstream input("disk.img", std::ios::binary);
+    std::vector<std::uint8_t> image(
+        (std::istreambuf_iterator<char>(input)),
+        std::istreambuf_iterator<char>());
+
+    ocfs2_audit::ScanOptions options;
+    options.verifyChecksums = true;
+    options.checkCrossFileOverlaps = true;
+
+    const auto report = ocfs2_audit::scanImage(image, options);
+    for (const auto &issue : report.issues) {
+        std::cerr << ocfs2_audit::toString(issue.code) << " block="
+                  << issue.block << " inode=" << issue.inode << ": "
+                  << issue.message << '\n';
+    }
+    return report.ok() ? 0 : 1;
+}
+```
+
+对于块设备或自定义存储后端，可避免一次性加载镜像：
+
+```cpp
+auto report = ocfs2_audit::scanReader(
+    imageSize,
+    [](std::uint64_t offset, void *destination, std::size_t length) {
+        return backend.read(offset, destination, length);
+    });
+```
+
+`ScanOptions::additionalInodeBlocks` 可加入调用方从目录树或其他索引中发现、
+但不在连续块区内自动枚举的 inode。将 `scanAllInodes` 设为 `false` 时，只检查
+根目录、系统目录和额外列出的 inode，适合增量审计。
+
+## 公共接口
+
+- `scanImage()`、`scanReader()`：执行完整静态扫描并返回 `Report`。
+- `Report::ok()`：仅当没有 `Severity::Error` 时返回 `true`。
+- `IssueCode`：机器可读的问题分类，`block` 与 `inode` 标识相关元数据。
+- `crc32c()`：公开的标准 Castagnoli CRC32C 实现，可用于镜像构造工具。
+- `include/ocfs2/ocfs2_layout.h`：盘上结构偏移、签名、标志位与特性常量。
+
+## 安全边界
+
+- 所有读取都做镜像边界与 `uint64_t` 乘法/加法检查。
+- 区段树和组链遍历均有访问集合、深度上限和步数预算，避免恶意环路导致无界执行。
+- 发现校验和失败后仍继续做结构性检查，以在一次审计中收集更多可操作问题。
+- 库不信任块内自标识，`i_blkno`、`h_blkno`、`bg_blkno` 均与实际物理块比对。
+
+测试镜像由 `tests/test_ocfs2_audit.cpp` 内自包含构造器生成，覆盖四种块大小、
+合法镜像、区段深度倒挂、区段自环、跨文件物理重叠、内联大小越界、组链环路、
+组物理区间重叠、`bg_chain` 错配、位图空闲计数篡改、CRC 篡改和物理越界。
