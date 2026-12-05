@@ -1,0 +1,11 @@
+build/
+cmake-build-*/
+cmake-build/
+verify-build/
+final-check/
+*.log
+*.o
+*.obj
+tools/corpus.json
+tools/scan.out
+tools/scan.err
