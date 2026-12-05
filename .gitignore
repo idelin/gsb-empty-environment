@@ -1,0 +1,8 @@
+/build/
+/build-direct/
+/build-make/
+*.o
+*.obj
+*.a
+tesla_tests
+tesla_demo
