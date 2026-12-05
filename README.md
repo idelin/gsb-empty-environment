@@ -1,0 +1,7 @@
+车联网安全凭证体系（IEEE 1609.2.1）的车载单元（OBU）认证内核在验证假名证书与展开批量签发的蝴蝶密钥（Butterfly Key）时，需要依据 SEC 4 ECQV 隐式证书规范完成公钥重构、展开系数派生以及基于链接种子（Linkage Seed）的批量撤销校验，防止攻击者伪造隐式重构点、篡改假名证书的地理围栏与服务权限（PSID/SSP）或继续使用已被撤销的链接链假名证书。请为该 C++17 车载认证宿主交付可嵌入的 ECQV 隐式证书与蝴蝶密钥认证库。
+
+二进制凭证结构与密码学运算：1）解析紧凑二进制编码的隐式证书 `ToBeSignedCertificate`（含 `version`、`certType`、`issuerHash8`、`cracaId`、`crlSeries`、`validityPeriod` 起始与时长、地理区域 `CircularRegion`/`RectangularRegion`、应用权限列表 `appPermissions` 含 `PSID` 与 `SSP` 位图、`linkageData` 含 16 位 `iCert` 与 9 字节 `linkageValue` 以及压缩点格式的重构值 `P_U`）；2）在库内自行实现标准 SHA-256 与 AES-128（用于链接链 `L_i = AES-128(L_{i-1}, j || i)` 迭代与蝴蝶展开函数 `f_k(i, j)` 的 128 位伪随机块生成并归约至群阶 `n`），椭圆曲线点加、标量乘与合法性判定（非无穷远点、位于曲线上、阶为素数 `n`）通过调用方注入的确定性群算子接口执行。
+
+跨表耦合不变量与认证拦截：1）ECQV 隐式公钥重构与防伪造：按规范计算 `e = SHA256(SHA256(ToBeSignedCert) || SHA256(CA_Cert)) mod n`（`e == 0` 立即拒收），校验 `P_U` 为合法压缩曲线点后重构终端公钥 `Q_U = e * P_U + Q_CA`，若 `Q_U` 为无穷远点则判定证书无效；2）蝴蝶密钥展开与私钥一致性校验：给定展开基公钥 `A`、展开种子 `k_s` 与批次坐标 `(i, j)`，计算展开标量 `f_k(i, j)` 与茧公钥 `B_{i,j} = A + f_k(i, j) * G`，验证签发机构返回的隐式私钥贡献 `r` 满足 `d_U = (e * (a + f_k(i, j)) + r) mod n` 且 `d_U * G == Q_U`，拦截任何偏移错配或 CA 串改展开坐标的伪造凭证；3）双链接种子（Dual Linkage Value）撤销阻断：当 CRL 发布目标设备的两个链接种子 `(LS1, LS2)` 与撤销起始周期 `i_rev` 时，按周期 `i >= i_rev` 迭代计算 `LV1(i, j)`、`LV2(i, j)` 并异或得到 `linkageValue`，凡命中撤销区间内任一 `(i, j)` 的假名证书立即拒止，且不受 `i < i_rev` 的历史合法证书误伤；4）权限与时空单调收窄：校验终端证书有效期严格落入签发 CA 有效期之内、地理围栏为其子集、且每项 `(PSID, SSP)` 均为 CA 授权掩码的子集，拒绝任何越权扩权或篡改 `crlSeries` 逃避撤销的证书。
+
+该库纯以 C++17 标准库实现，零外部依赖，在 macOS 环境下开启 `-Wall -Wextra` 无告警通过编译；附带自包含单元测试集，验证 ECQV 隐式重构与无穷远点拦截、蝴蝶密钥展开闭环验算、双链接种子 CRL 精确撤销及 `PSID`/`SSP` 越权阻断。
