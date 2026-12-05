@@ -1,1 +1,119 @@
-嵌入式键值存储引擎（LMDB 架构）完全放弃 WAL 日志，转而采用写时复制影子分页（Shadow Paging）配合页 0 与页 1 双元页（Meta Page）乒乓提交实现零恢复时间的崩溃一致性，并依靠无锁读锁表（Reader Lock Table）追踪所有活跃只读事务的 `txnid` 来决定空闲页树（FreeDB）中的旧页何时可安全复用。请用 C++17 实现可嵌入键值存储内核的双元页影子分页与空闲页回收库（零外部库依赖，`-std=c++17 -Wall -Wextra -Wconversion -Werror` 零告警）。核心实现须覆盖：1）双元页乒乓原子切换：页 0 与页 1 各自记录单调 `txnid`、主数据 B+ 树根页号、FreeDB 根页号、总页数与 CRC-32C 校验和；写事务提交时仅向较旧元页槽位写入新元数据，打开恢复时自动校验 CRC 并选取合法的最高 `txnid` 元页，绝不污染当前活跃快照；2）路径写时复制（Path CoW）：单写事务修改叶子页时，沿根到叶整条路径分配新页替代原页，把被替换的旧页号列表以 `txnid -> [freed_pgnos]` 存入 FreeDB；3）读锁表与安全页复用：读事务启动时登记当前最新 `txnid` 到 Reader Table，写事务分配新页时先计算全局最老活跃读事务 `oldest_reader_txnid`（无读事务时为当前写 `txnid`），仅允许从 FreeDB 中回收并复用满足 `entry_txnid < oldest_reader_txnid` 的旧页，严禁复用仍被长读事务可见的历史页（防止出现长读事务读到被覆写脏页的经典 MVCC 损坏）；4）支持异常模拟断电验证与 FreeDB 自举提交（更新 FreeDB 自身产生的旧页也须正确归入后续事务记录而不死循环）。测试须覆盖多并发长短只读快照与高频写事务交错、旧页严格受长读保护、长读退出后空间立即回收复用以及双元页单页损坏容灾恢复。
+# ShadowKV
+
+C++17 实现的嵌入式键值存储内核：LMDB 风格的影子分页、双元页乒乓提交、
+Path CoW、内存中的无锁 Reader Lock Table，以及基于 FreeDB 的安全旧页回收。
+
+本库不依赖任何第三方库，也不使用 WAL。崩溃恢复只需要读取页 0/页 1，
+校验 CRC-32C 并选择合法且 `txnid` 最大的元页，因此没有日志回放阶段。
+
+## 构建与测试
+
+```bash
+cmake -S . -B build
+cmake --build build -j
+ctest --test-dir build --output-on-failure
+```
+
+库和测试目标均使用以下选项，要求零告警：
+
+```text
+-std=c++17 -Wall -Wextra -Wconversion -Werror
+```
+
+当前测试覆盖：
+
+- 页 0/页 1 乒乓切换、单调 `txnid`、重开恢复；
+- CRC-32C 标准校验向量；
+- 根到叶整条路径 Path CoW 与快照隔离；
+- 长读事务保护旧页，退出后下一次写立即复用；
+- 8 个短读线程、4 个长读快照与 120 个高频写事务交错；
+- FreeDB 记录增长、分裂和自举级联；
+- 脏页写入中途断电、元页写入前/后断电；
+- 单个元页损坏后的最高合法元页容灾；
+- POSIX 文件设备持久化；
+- Reader Table 容量与槽位复用。
+
+## 快速使用
+
+内存设备适合测试和嵌入到自定义块设备：
+
+```cpp
+#include "shadowkv/shadowkv.hpp"
+
+using namespace shadowkv;
+
+auto device = std::make_shared<MemoryBlockDevice>();
+auto db = Database::open(device);
+
+{
+    WriteTxn txn = db->beginWrite();
+    txn.put("user:1", "alice");
+    txn.commit();
+}
+
+ReadTxn snapshot = db->beginRead();
+std::string value;
+if (snapshot.get("user:1", &value)) {
+    // value == "alice"
+}
+```
+
+文件持久化：
+
+```cpp
+auto db = Database::openFile("shadowkv.db");
+```
+
+也可以实现 `BlockDevice` 包装任意扇区/文件/内存介质，或在包装层注入
+写失败和断电异常。测试中的 `FaultDevice` 就是这种故障注入示例。
+
+## 磁盘结构
+
+- 页大小固定为 4096 字节。
+- 页 0 和页 1 都是 Meta Page，布局包含：
+  - magic、version、header size；
+  - 单调 `txnid`；
+  - 主数据 B+ 树根页号；
+  - FreeDB B+ 树根页号；
+  - 已分配总页数；
+  - 覆盖元数据头部的 CRC-32C。
+- 数据页是带显式小端长度和偏移表的 B+ 树叶页/内部页。
+- FreeDB 是一棵以 `txnid` 为键、以 `freed_pgnos` 向量为值的 B+ 树。
+
+## 提交与回收规则
+
+1. 写事务开始时读取当前已发布元页，获得 `write_txnid = current_txnid + 1`。
+2. 主树修改沿根到叶复制整条路径；所有被替换的旧路径页进入本事务释放列表。
+3. 提交时先把已被分配器消费的 FreeDB 记录删除对应页号，再插入
+   `write_txnid -> freed_pgnos`。更新 FreeDB 自身产生的旧路径页会被纳入
+   同一条释放记录，避免自举递归。
+4. 所有新页和影子页先写入块设备并 sync，然后向当前活动元页槽的对侧槽
+   写入新元页并 sync，最后发布内存中的当前元数据。
+5. 读事务复制当前元快照后，把该快照 `txnid` 以 CAS 方式登记到固定容量
+   Reader Table。槽位使用 `txnid + 1` 编码，因此合法的 `txnid = 0`
+   不会与空槽哨兵冲突。
+6. 写事务分配页时扫描 Reader Table 得到最老活跃读事务；无读者时使用当前
+   写事务 `txnid`。只有满足 `entry_txnid < oldest_reader_txnid` 的
+   FreeDB 页才可能被复用。
+
+该条件保证：仍可能被旧快照沿旧根路径访问的历史页不会被覆写。长读退出后，
+下一次写事务即可在同一提交周期中回收这些页。
+
+## 并发模型
+
+- 同一个 `Database` 实例支持多线程读事务并发。
+- 写事务由内部 `std::mutex` 串行化，符合单写者影子分页模型。
+- Reader Table 的登记、注销和最老事务扫描均使用原子操作，没有读锁。
+- `ReadTxn` 是快照句柄；关闭或析构时释放读者槽。
+- 当前实现面向单进程内多线程嵌入使用；多个进程同时打开同一文件不在支持范围内。
+
+## 错误与恢复
+
+元页 CRC 错误、magic/version 错误或范围非法时，该槽被视为无效。打开时
+从两个槽中选择合法且 `txnid` 最高的元页。若两个元页都是全零，视为全新
+设备并按空库初始化；若设备非空但两个元页均损坏，则抛出 `ShadowKvError`，
+不会静默用空库覆盖未知数据。
+
+提交过程中在数据页写入阶段失败时，旧元页仍指向完整旧快照；在元页写入前
+失败同理。元页写入完成后，新元页本身已构成提交点，重开将选择新的最高
+合法 `txnid`。
