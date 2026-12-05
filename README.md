@@ -1,0 +1,7 @@
+内容安全网关在将用户上传的 HEIF/AVIF 静态图像送入图像转码集群前，必须先对 ISO Base Media File Format（ISO/IEC 23008-12）封装元数据执行解析前静态漏洞检测，拦截可触发解码器堆溢出、无限递归或像素缓冲分配炸弹的畸形镜像。为 C++17 媒体准入服务编写可嵌入的 HEIF 容器静态检测库，仅依赖标准库，输出结构化漏洞诊断结果。
+
+二进制容器规范：大端 Box 结构由 4 字节 `size`（为 1 时紧随 8 字节 `largesize`，为 0 表示延伸至文件尾）与 4 字节 `type` 组成，FullBox 另含 1 字节 `version` 与 3 字节 `flags`。核心结构包括顶层 `ftyp`（核对品牌如 `mif1`/`heic`/`avif`）、`meta` FullBox 及其子盒：`hdlr`（处理器类型须为 `pict`）、`pitm`（主图像项 ID）、`iinf`/`infe`（项信息表，含 `item_id` 与 `item_type` 如 `hvc1`/`grid`/`iovl`/`iden`）、`iloc`（项位置表，支持 `version` 0/1/2、`construction_method` 0=文件偏移/1=idat 偏移、`offset_size`/`length_size`/`base_offset_size`/`index_size` 与多 Extent 切片）、`iref`（项引用表，含 `dimg` 衍生图、`thmb` 缩略图、`auxl` 辅助图）、`iprp`/`ipco`/`ipma`（属性容器与项属性关联，含 `ispe` 宽高属性）以及 `idat`/`mdat` 载荷盒。
+
+攻击模型与漏洞检测不变量：针对恶意 HEIF 文件的真实攻击面，检测库须强制拦截：（1）Box 尺寸小于头部最小长度、子盒越出父盒边界、或 `largesize` 发生 64 位加法回绕；（2）`iloc` 中字段宽度（`offset_size` 等）取非 `{0, 4, 8}` 非法值、任一 Extent 的 `base_offset + extent_offset + extent_length` 溢出或超出文件/`idat` 边界，或指向 `meta` 元数据区内部造成元数据与载荷重叠；（3）`iref` 中的 `dimg`/`thmb`/`auxl` 引用指向不存在的 `item_id`，或衍生图像（`grid`/`iovl`/`iden`）构成自引用/循环有向图（无限递归崩溃）或嵌套深度超过安全上限；（4）`grid` 衍生图载荷声明的 `rows * columns` 与 `dimg` 实际引用数不匹配，或 `output_width * output_height` 及 `ispe` 声明像素数超过安全内存预算（像素分配炸弹）；（5）`ipma` 属性索引越界（指向不存在的 `ipco` 条目）或 `pitm` 主图像 ID 缺失。
+
+验证要求：提供构建配置与自包含单元测试，验证合法单图与合法 2x2 `grid` 衍生图 HEIF 容器样本（零误报放行），以及覆盖 Box 越界回绕、`iloc` 偏移重叠/越界、`iref` 衍生引用环路、`grid` 像素分配炸弹与 `ipma` 越界索引等恶意样本的精准检出。
