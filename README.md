@@ -1,0 +1,7 @@
+虚拟化固件安全仿真器在验证 IBM POWER9/10 架构 PHB4（PCIe Host Bridge 4）基于 IODA3（I/O Driven Architecture 3）的多租户设备隔离时，需精确裁决恶意 PCIe 端点通过伪造 Requester ID（RID）跨分区端点（Partitionable Endpoint, PE）读写内存、绕过 TCE（Translation Control Entry）权限位或利用未冻结关联端点实施 DMA 逃逸。请为该 C++17 仿真宿主交付可嵌入的 PHB4/IODA3 隔离与 EEH 冻结仲裁库。
+
+硬件表结构与位域模型：1）RID 到 PE 映射表（`RTT`）：按 16 位 PCIe `RID` 索引 9 位 `PE#`（支持 512 个 PE，含保留不可用值 `0x1FF`）；2）TCE 校验表（`TVT`）：每个 PE 配备两组 64 位表项（`TVE0` 覆盖 32 位 DMA 空间、`TVE1` 覆盖 64 位旁路/大窗口空间），编码多级页表根地址 `TTA`、级数 `TCE_LEVELS`（1–5 级）、TCE 页粒度 `IO_PSIZE`（4KB/64KB/2MB/16MB）、单级表尺寸 `TCE_TABLE_SIZE` 与窗口范围，每条 64 位 TCE 含物理页帧号及 `READ_EN`/`WRITE_EN` 权限位；3）MMIO 映射表（`M32DT`/`M64DT`）将分段 MMIO 窗口绑定至目标 `PE#`；4）错误状态表（`PEST`：`PESTA` 记录 MMIO 冻结位 `MMIO_STOPPED`，`PESTB` 记录 DMA 冻结位 `DMA_STOPPED`）与分区端点级联位图矩阵 `PELTV[pe]`（512 位向量，标记 `pe` 故障时必须联动冻结的关联 PE 集合）。
+
+耦合安全不变量与异常拦截：1）多级 TCE 遍历与跨页原子校验：对任意 DMA 读写事务，先经 `RTT` 定位源 `PE#`（命中 `0x1FF` 立即拦截），再按地址落入 `TVE0`/`TVE1` 执行多级 TCE 查表，校验各级偏移不越界、物理帧对齐及 `READ_EN`/`WRITE_EN` 权限；跨 TCE 页边界的突发 DMA 须逐页拆分校验，任一子页无权或未映射即整笔阻断；2）EEH 冻结状态机与 `PELTV` 级联传播：当某 `PE#` 触发 DMA 越权、TCE 权限违例或 MMIO 非法访问时，除立即阻断当前事务外，必须原子置位该 `PE#` 在 `PESTA`/`PESTB` 中的冻结标志，并按 `PELTV[pe]` 矩阵将所有依赖 PE 同步转入冻结态；已冻结 PE 的一切后续 DMA 写入须静默丢弃、MMIO 读取须返回全 `1` 毒化值，直至经过完整的 EEH 解冻与状态清理流程；3）配置锁存与越权防护：支持主控域写保护标志，一旦锁定禁止非特权路径修改 `RTT`、`TVT` 或清空 `PELTV` 级联依赖，防止恶意设备篡改自身 `PE#` 归属逃避隔离。
+
+全库仅依赖 C++17 标准库，无第三方依赖，在 macOS 下以 `-Wall -Wextra` 零警告通过编译；附带自包含单元测试，覆盖 `RTT` 映射与保留 PE 拦截、多级 `TVT`/`TCE` 查表与跨页原子拒止、越权触发 `PEST` 冻结及 `PELTV` 级联传播、冻结态毒化响应与锁存防篡改。
