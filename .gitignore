@@ -1,0 +1,8 @@
+/build/
+/build-asan/
+/fixtures/
+*.o
+*.obj
+heif-guard
+heif_guard_tests
+heif_guard_make_fixtures
