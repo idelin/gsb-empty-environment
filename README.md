@@ -1,0 +1,1 @@
+崩溃分析沙箱预处理宿主需嵌入纯 C++17 标准库构建的二进制漏洞检测库（零外部依赖），对不受信任的 Windows Minidump（MDMP）转储文件执行解析前静态安全审查。库解析 MDMP 头部、StreamDirectoryRva 流目录，以及 MemoryList、Memory64List、ModuleList、ThreadList 与 HandleData 流中的相对虚拟地址（RVA）与长度。针对恶意构造的畸形转储样本，检测器须识别 RVA 加 DataSize 的 64 位无符号整数回绕、超文件长度截断指针、同类型重复流走私、多流或内存块物理偏移重叠的别名冲突、虚拟地址重叠且内容矛盾的欺骗区间，以及 MINIDUMP_STRING 长度越界读风险，区分合规转储输出结构化告警。提供源码、CMake 与覆盖正常及多类畸形转储的单元测试。
