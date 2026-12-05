@@ -1,0 +1,14 @@
+# Build outputs
+/build/
+/mkbuild/
+/fixtures/
+*.o
+*.obj
+bfs_tests
+bfs_scan
+bfs_fixtures
+
+# Editor / OS
+.DS_Store
+.idea/
+.vscode/
