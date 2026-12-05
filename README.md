@@ -1,0 +1,7 @@
+嵌入式安全仿真器在验证乐鑫 ESP32-C3/C6（RISC-V 核心）固件的硬件双世界（World0 安全态 / World1 非安全态）隔离方案时，需要精确模拟世界控制器（WCL, World Controller）的入口监测、权限管理系统（PMS, Permission Management System）的片上存储与外设分割边界，以及 GDMA 通道的世界属性传递。请为该 C++17 仿真器实现一套可集成的 WCL 与 PMS 硬件安全仲裁库。
+
+寄存器模型与内存分割规范：1）WCL 世界切换引擎：维护当前核心世界状态（`WORLD_0`/`WORLD_1`）、13 个合法切换入口地址寄存器（`WCL_CORE_0_ENTRY_1_ADDR` 至 `ENTRY_13_ADDR`）、入口检查使能位图（`ENTRY_CHECK`）、准备切换触发寄存器（`WORLD_PREPARE`/`WORLD_TRIGGER_ADDR`）、状态表（`STATUSTABLE[1..13]` 记录嵌套进入前的 `FROM_WORLD` 与 `FROM_ENTRY`）以及只写锁定位（`WCL_CORE_0_WORLD_UPDATE`）；2）PMS 区域分割表：将片上 SRAM（IRAM0/DRAM0）、外部 Flash（经 Cache 映射）与外设地址空间划分为连续区域（如 IRAM0 的 `SPLITADDR_0/1` 切分三段、DRAM0 的 `SPLITADDR` 切分两段），每个区域分别对 World0 与 World1 配置独立 `R`/`W`/`X` 权限位与一次性寄存器锁（`PMS_LOCK`）；3）GDMA 与外设总线权限表：每个 GDMA 通道与外设模块绑定归属世界及可访问的 SRAM 区域掩码。
+
+安全不变量与越权防护逻辑：1）受控世界切换状态机：核心从 `WORLD_1` 进入 `WORLD_0` 只能经由 `ENTRY_CHECK` 使能的精确入口地址（如异常向量或受控网关入口），任何试图直接跳转至 `WORLD_0` 非入口代码地址的取指请求必须立即触发 `WCL_VIOLATION`；反向从 `WORLD_0` 返回 `WORLD_1` 时必须先向 `WORLD_PREPARE` 写入目标世界并在命中 `WORLD_TRIGGER_ADDR` 的精确指令地址时原子切换，禁止未准备直接切态或篡改 `STATUSTABLE` 制造伪造返回上下文；2）嵌套中断世界栈一致性：在 `WORLD_1` 触发高优先级 `WORLD_0` 中断后，再次嵌套更高级 `WORLD_0` 入口时，`STATUSTABLE` 必须按深度压栈保存前驱世界，退出时严格逆序恢复，防止中断重入导致特权滞留（以 `WORLD_0` 身份执行 `WORLD_1` 代码）；3）PMS 锁定位与单调性：`PMS_LOCK=1` 后拒绝一切对分割地址或权限位的修改（即便来自 `WORLD_0`），直至硬件冷复位；若 `SPLITADDR_0 > SPLITADDR_1` 导致非法倒挂区间，或跨分割边界的非对齐 4 字节访问同时触及允许区与禁止区，必须拆分校验并整笔阻断；4）GDMA 越界隔离：处于 `WORLD_1` 的 GDMA 通道读写描述符链表或数据缓冲时，只要源/目的区间触及 World1 无权访问的 DRAM0 分区即触发总线故障并中止搬运。
+
+实现限定为纯 C++17 标准库，无任何外部依赖，确保在 macOS 下零警告编译；须附带自包含单元测试，覆盖合法/非法入口切换、嵌套中断 `STATUSTABLE` 防特权滞留、`PMS_LOCK` 防篡改、跨分割边界非对齐访存阻断与 GDMA 跨世界越权拦截。
