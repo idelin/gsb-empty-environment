@@ -1,7 +1,87 @@
-云主机镜像安全准入平台在挂载未知来源的 Linux 磁盘镜像前，需要对日志结构文件系统 NILFS2 的关键元数据结构做离线静态安全核查，防止恶意镜像在内核挂载阶段触发超级块除零、B-Tree 指针环路、段摘要越界或元文件块区间重叠导致内核崩溃与越权读写。请为该 C++17 镜像审计宿主构建可嵌入的 NILFS2 静态漏洞检测库。
+# NILFS2 静态安全审计库
 
-核心磁盘布局解析：读取主/备超级块（偏移 `1024` 字节及镜像末尾对齐处，魔数 `0x3434`），提取并校验块大小移位 `s_log_block_size`、每段块数 `s_blocks_per_segment`、总段数 `s_nsegments`、首段块偏移 `s_first_data_block`、CRC32 校验和、最后检查点序号 `s_last_cno` 及段根位置 `s_last_pseg`。进而定位并解析部分段头（`nilfs_segment_summary`，魔数 `0x1eaffa11`）、段内文件信息项（`nilfs_finfo`）与块索引项（`nilfs_binfo`），以及关键元文件（`DAT` 地址转换表、`CPFILE` 检查点表、`SUFILE` 段使用表与 `IFILE` inode 表）的直接/B-Tree 块映射结构。
+这是一个面向云主机镜像准入流程的 C++17、零第三方依赖、可嵌入静态库。它直接读取 Linux
+NILFS2 镜像的主/备超级块、活跃部分段摘要与元文件块引用，在不调用内核挂载逻辑的情况下
+检查会导致除零、越界、死循环或块归属混淆的磁盘结构。
 
-漏洞面与安全不变量检验：1）超级块算术安全：拦截 `s_blocks_per_segment == 0`、`s_nsegments == 0`、块大小超出 `[1024, 65536]` 合法范围、`s_nsegments * s_blocks_per_segment` 64 位乘法溢出或超出镜像物理容量、主备超级块关键几何参数冲突等畸形配置；2）段链环路与越界：沿部分段头的 `ss_next` 遍历日志链时，记录已访问段号集合以检测自环或闭合环路，同时校验 `ss_nblocks`、`ss_sumbytes`、`ss_nfinfo` 不得越过当前段边界或镜像末尾；3）B-Tree 深度与单调性审计：解析元文件 B-Tree 节点时，强制校验树高不超过上限、子节点块号位于合法物理区间且不存在共享环路、节点内键值严格单调递增，防止畸形 B-Tree 诱发内核栈溢出或死循环；4）块归属重叠检测：汇总 `DAT`、`CPFILE`、`SUFILE`、`IFILE` 与活跃部分段引用的物理块区间，若同一物理块被多个互不相容的元数据或不同虚拟块号同时引用则报告块重叠冲突，并核对摘要头 CRC32 完整性。
+## 构建与测试
 
-使用标准 C++17 编写、零第三方依赖，在 macOS 下零告警编译，附带自包含单元测试覆盖合法镜像布局、超级块乘法溢出、段链环路、B-Tree 键值乱序与节点环路、物理块重叠冲突检测。
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+```
+
+默认启用 `-Wall -Wextra -Wpedantic -Werror`。项目通过 `add_subdirectory` 暴露
+`nilfs2_audit` CMake target，可直接嵌入宿主程序。
+
+```cmake
+add_subdirectory(path/to/nilfs2-audit)
+target_link_libraries(image_gate PRIVATE nilfs2_audit)
+```
+
+## 公共接口
+
+```cpp
+#include "nilfs2_audit/audit.hpp"
+
+std::vector<std::uint8_t> image = ...;
+nilfs2_audit::Options options;
+auto report = nilfs2_audit::audit(image, options);
+
+if (!report.valid()) {
+  for (const auto& diagnostic : report.diagnostics) {
+    // diagnostic.code / severity / offset / block / message
+  }
+}
+```
+
+可使用 `audit(const void*, std::size_t, const Options&)` 直接审计内存映射或宿主缓存。
+`audit_file(path, options)` 提供便利的整文件读取入口。`detect_block_overlaps(claims)`
+可单独复用于宿主已有的块归属表。
+
+主要报告字段：
+
+- `primary`、`secondary`：两份超级块的核心几何参数与 CRC 校验结果。
+- `segments`：从 `s_last_pseg` 开始的活跃部分段链。
+- `claims`、`block_conflicts`：汇总后的物理块声明及冲突组。
+- `btree_nodes`、`metadata_files`：DAT/CPFILE/SUFILE/IFILE 中识别出的 B-Tree 节点与块统计。
+- `diagnostics`：带稳定错误码、严重级别、物理偏移和块号的结构化发现。
+
+## 检查项
+
+1. 超级块：魔数 `0x3434`、`s_log_block_size`、`s_blocks_per_segment`、`s_nsegments`、
+   `s_first_data_block`、`s_last_cno`、`s_last_pseg`、CRC32、64 位乘法溢出、镜像容量和
+   主备几何冲突。块大小限定在 `[1024, 65536]`。
+2. 段链：从主超级块的 `s_last_pseg` 开始解析 `nilfs_segment_summary`，校验摘要 CRC、块号、
+   摘要字节和 `nilfs_finfo`/`nilfs_binfo` 边界；同时记录已访问块与段号，检测自环和闭合环
+   （`ss_next` 为 0 或 `UINT64_MAX` 时终止）。
+3. B-Tree：识别元文件块中的 `nilfs_btree_node`，校验层级上限、节点容量、子指针物理范围、
+   节点内键严格递增、层级一致性、共享节点和父子重入环路。
+4. 块归属：汇总主备超级块、段摘要块、DAT/CPFILE/SUFILE/IFILE 以及活跃部分段的负载块，
+   对同一物理块的不同 owner、不同虚拟块号或摘要/负载重叠发出 `block_overlap`。
+
+## 离线审计语义
+
+- 备超级块位置与内核一致：镜像末尾最后一个 4096 字节对齐块，即
+  `((image_size / 4096) - 1) * 4096`。
+- 超级块 CRC 使用 `s_crc_seed` 作为初始值，跳过 `s_sum` 字段；段摘要 CRC 从摘要头偏移
+  `8` 开始覆盖 `ss_sumbytes - 8` 字节，与 NILFS2 的 `ss_sumsum` 计算方式一致。
+- B-Tree 子指针先按当前活跃段建立的虚拟块到物理块映射解析；未命中时会按可配置的
+  `allow_absolute_btree_pointers` 将合法范围内的值作为物理块解释，便于静态夹具和宿主
+  自定义解析器复用。
+- 这是离线结构审计库，不是完整 fsck。若 B-Tree 子节点只存在于未被活跃段链覆盖的旧
+  检查点，宿主应先提供包含对应 DAT 映射的镜像视图，否则审计器会保守地报告指针越界。
+- `max_summary_bytes`、`max_segment_chain`、`max_btree_nodes` 和 `max_btree_level`
+  用于限制恶意输入造成的解析工作量。
+
+## 测试覆盖
+
+`nilfs2_audit_tests` 为自包含测试，不依赖测试框架，当前覆盖：
+
+- 合法主备超级块、段摘要和 CRC 布局。
+- 超级块 `s_nsegments * s_blocks_per_segment` 64 位溢出与物理容量超限。
+- 非法块大小和主备几何冲突。
+- 段链闭合环路与段摘要 CRC 损坏。
+- B-Tree 键值乱序、节点自环、层级上限与子指针越界。
+- DAT/CPFILE 元数据块重叠，以及活跃段摘要/负载块重叠。
