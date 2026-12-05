@@ -1,0 +1,7 @@
+build/
+build-*/
+*.o
+*.obj
+compile_commands.json
+tests/fixtures/generated/
+.DS_Store
