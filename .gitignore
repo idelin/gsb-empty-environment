@@ -1,0 +1,21 @@
+# CMake / build artifacts
+/build/
+/build-*/
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+CTestTestfile.cmake
+compile_commands.json
+
+# Compiled binaries / objects
+*.o
+*.obj
+*.a
+*.dylib
+*.so
+/7zguard
+/szguard_tests
+
+# Local sample output
+*.7z
+szguard_test_sample.7z
