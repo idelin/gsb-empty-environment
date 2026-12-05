@@ -1,0 +1,6 @@
+/build/
+/build-*/
+/*.o
+/iec62351_6_tests
+/iec62351_6_example
+/compile_commands.json
