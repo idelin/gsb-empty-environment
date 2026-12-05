@@ -1,0 +1,7 @@
+build/
+*.o
+*.a
+*.dSYM/
+/wmbus_tests
+/wmbus_demo
+*.log
