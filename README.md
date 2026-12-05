@@ -1,0 +1,7 @@
+企业园区网核心交换机控制面宿主在运行第一跳冗余协议 HSRPv2 与 GLBP 时，若缺乏强密码学消息认证与严格的选举状态校验，二层局域网内的攻击者即可伪造高优先级 `Hello`/`Coup` 报文抢占 Active 网关角色实施中间人劫持，或重放历史 `Resign` 报文引发网关频繁震荡。请为该 C++17 路由控制宿主实现一套可嵌入的 HSRPv2/GLBP 安全认证与主备选举防御引擎。
+
+二进制报文与认证 TLV 规范：引擎需解析大端序 HSRPv2 报文（按 TLV 顺序排列：组状态 TLV `Type=1` 含 `Version=2`、`OpCode`：`Hello`/`Coup`/`Resign`、`State`、`IPVersion`、12 位 `Group`、`Identifier` 6 字节 MAC、`Priority`、`Hellotime`、`Holdtime`、虚拟 IPv4/IPv6 地址；以及认证 TLV：明文 `Type=3`、MD5/SHA 扩展认证 TLV `Type=4` 含 `Algorithm`、`KeyID`、`Flags`、`SequenceNumber` 32 位与认证摘要），以及 GLBP 报文（公共头含 `Version=1`、`Group`、`OwnerID`、`Type`：`Hello`/`Request`/`Reply` 与 `Hello`/`Redirect`/`Auth` TLV）。内部自行实现标准 HMAC-SHA256（常量时间比对），计算认证摘要时先将报文内摘要域置零，并对完整帧（包含虚拟 IP、优先级、发送者 `Identifier` 与 `SequenceNumber`）执行认证。
+
+防劫持状态机与安全约束：1）防认证剥离与弱算法降级：针对配置了强认证策略的冗余组，凡收到缺失认证 TLV、携带明文 `Type=3` 认证 TLV 或 `Algorithm` 降级为弱哈希的报文必须一律拒收；同时维护密钥链有效时间窗（`AcceptLifetime`），拒绝已过期或尚未生效的 `KeyID`；2）发送者绑定与 32 位序列号防重放：针对组内每个合法对端 `Identifier` 独立追踪单调递增的 32 位 `SequenceNumber`（支持无符号 32 位回绕半窗判定），仅当 HMAC-SHA256 验真通过后才更新对应对端的序列号记录，阻断重放旧 `Resign`/`Coup` 报文；3）合法成员与优先级越权防御：校验 `Coup` 与高优先级 `Hello` 报文中的 `Identifier` 属于授权路由器集合，并拦截 `Hellotime >= Holdtime`、`Holdtime == 0` 或虚拟 IP 与本地组配置不一致的恶意参数注入，防止借由极短 `Holdtime` 诱导主备切换；4）GLBP AVF 权重与虚拟 MAC 分配校验：校验 `Redirect` TLV 仅允许由当前已认证 AVG（Active Virtual Gateway）签发，禁止非 AVG 成员伪造 `Forwarder` 虚拟 MAC 映射表将客户端流量导向攻击者节点；5）TLV 边界与重复块拦截：严查每条 TLV 长度与报文总长严丝合缝，拒绝同一报文中夹带多个认证 TLV 或多个组状态 TLV 的解析歧义攻击。
+
+整个组件仅依托 C++17 标准库，无任何外部依赖，支持在 macOS 环境下无告警编译，配套自包含单元测试覆盖 HSRPv2/GLBP 编解码、HMAC-SHA256 认证与密钥链窗口、32 位序列号回绕抗重放、明文降级拦截、非法 `Coup`/`Resign` 阻断及 GLBP 非 AVG 伪造转发器拦截。
