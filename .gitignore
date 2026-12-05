@@ -1,0 +1,7 @@
+/build/
+/build-*/
+send_tests
+send.o
+*.o
+*.obj
+compile_commands.json
