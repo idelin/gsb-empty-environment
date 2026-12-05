@@ -1,0 +1,26 @@
+# CMake / build artifacts
+/build/
+/build-*/
+cmake-build-*/
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+CTestTestfile.cmake
+Testing/
+*.o
+*.obj
+*.a
+*.lib
+*.dylib
+*.so
+*.so.*
+vdex_audit_tests
+vdex_audit_cli
+vdex-test-samples/
+
+# Editor / OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*~
