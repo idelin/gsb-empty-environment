@@ -1,7 +1,141 @@
-云原生软件定义网络转发面宿主在实施服务功能链（SFC）编排并处理 NSH（Network Service Header, RFC 8300）封装报文时，若缺少按 RFC 9145 定义的元数据与路径完整性保护，中间节点或被攻陷的服务功能（SF）即可篡改 24 位服务路径标识（SPI）跨租户劫持流量、回增服务索引（SI）制造无限转发环路，或伪造计费/策略上下文 TLV 绕过安全检查。请为该 C++17 转发面宿主实现可嵌入的 NSH 帧编解码与 RFC 9145 完整性保护引擎。
+# NSH Guard
 
-二进制帧布局与密码学规范：按大端序严格解析与封装 NSH 头部：1）4 字节 Base Header：`Ver=0`（2 位）、`O` 运维位（1 位）、`U` 未用保留位（1 位，必须为 0）、6 位 `TTL`、6 位 `Length`（以 4 字节字为单位，含 Base Header、Service Path Header 及全部 Context Header）、4 位 `MD Type`（仅支持 `0x1` 定长 16 字节上下文与 `0x2` 变长 TLV 上下文）以及 8 位 `Next Protocol`；2）4 字节 Service Path Header：24 位服务路径标识 `SPI` 与 8 位服务索引 `SI`；3）`MD Type=2` 变长 Context Header 列表：每条 TLV 含 16 位 `Metadata Class`、8 位 `Type`（最高位为 `C` 关键标志位）、7 位 `Length`（以字节计，低 7 位，最高位保留须为 0）、变长 `Metadata` 及补齐至 4 字节边界的 0–3 字节零填充；4）RFC 9145 MAC Context Header TLV：携带 16 位 `Key Identifier`、`Mode` 标志（`Mode=1` 保护不可变 NSH 头与元数据，`Mode=2` 同时保护不可变头、元数据与内层载荷）、算法标识（HMAC-SHA256-128 或 HMAC-SHA256-256）及认证标签。内部自行实现标准 SHA-256 与 HMAC-SHA256（常量时间标签比对）：按 RFC 9145 规范构造签名输入，计算 MAC 时将可变字段（`TTL`、`SI` 及 MAC 标签槽位自身）置零，并在 `Mode=2` 下追加全部内层载荷字节。
+C++17, static library for strict NSH (RFC 8300) frame codec and RFC 9145-style
+metadata/path integrity enforcement. It uses only the C++17 standard library
+and includes an internal SHA-256/HMAC-SHA-256 implementation with
+constant-time tag comparison.
 
-安全不变量与防劫持边界：1）路径跃点单调性与租户白名单：每个已配置 `SPI` 维护合法跃点区间与当前入口期望 `SI`，转发器接收报文时必须校验 `TTL > 0`、`SI` 严格按服务链步进递减，拦截任何将 `SI` 回增或伪造 `SPI` 切入高权限链路的路由劫持报文；2）防保护剥离与模式降级：策略要求 `Mode=2`（全载荷+元数据认证）的 `SPI` 链路，若收到缺失 MAC TLV、降级为 `Mode=1`（允许篡改内层载荷）或采用 `MD Type=1` 绕过 TLV 检查的报文必须一律丢弃；3）密钥生命周期与作用域绑定：每个 `Key Identifier` 绑定允许使用的 `SPI` 集合与生效时间窗，禁止将 A 租户链路的合法密钥标签移植到 B 租户 `SPI` 报文上；4）TLV 解析走私与畸形边界拦截：核验 `Length * 4` 精确等于基础头、路径头与所有 TLV（含 4 字节对齐填充）的总和，拒绝任何非零对齐填充字节、非零保留位（`U=1` 或 TLV 长度字节最高位非零）、未知且置位 `C=1` 的关键 TLV、以及同一报文中夹带多个 MAC TLV 或重复单值策略 TLV 的走私载荷；5）`O=1` 运维探测报文隔离：禁止将带普通用户数据载荷的报文伪装成 `O=1` OAM 报文绕过安全功能节点检查。
+## Build and Test
 
-组件完全基于 C++17 标准库开发，无第三方依赖，支持在 macOS 环境下以 `-Wall -Wextra` 零告警编译；配套自包含测试集覆盖 `MD Type 2` 编解码、RFC 9145 `Mode=1`/`Mode=2` HMAC-SHA256 验真、非零填充与双 MAC TLV 走私拦截、`Mode=2 -> Mode=1` 降级拒绝及 `SPI`/`SI` 路径篡改阻断。
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+```
+
+The library and test target use `-Wall -Wextra -Wpedantic`. A verification
+build also used `-Werror`; the self-contained test suite reports 116 checks
+with zero failures.
+
+Direct strict warning compile:
+
+```sh
+clang++ -std=c++17 -Wall -Wextra -Wpedantic -Werror -Iinclude \
+  src/status.cpp src/sha256.cpp src/hmac.cpp src/nsh_codec.cpp \
+  src/rfc9145.cpp src/policy.cpp tests/test_nsh_guard.cpp \
+  -o nsh_guard_tests
+```
+
+The CMake configuration probes `/Library/Developer/CommandLineTools/usr/bin/ar`
+when the default `/usr/bin/ar` Xcode shim is unavailable in this macOS
+environment.
+
+## Wire Format
+
+The codec uses the RFC 8300 big-endian bit layout:
+
+- Base Header, four bytes:
+  - `Ver[1:0] = 0`
+  - `O`
+  - `U` reserved bit, must be zero
+  - six-bit `TTL`, split across base bytes 0 and 1
+  - six-bit `Length`, in 4-byte words
+  - four reserved bits in the high nibble of base byte 2, must be zero
+  - four-bit `MD Type` in the low nibble of base byte 2
+  - eight-bit `Next Protocol` in base byte 3
+- Service Path Header: 24-bit `SPI` followed by eight-bit `SI`.
+- `MD Type = 1`: exactly 16 fixed context bytes; `Length = 6`.
+- `MD Type = 2`: aligned TLV list.
+
+Each MD Type 2 TLV has a four-byte header:
+
+- 16-bit Metadata Class, big endian;
+- Type byte: bit 7 is the critical `C` flag and bits 0..6 are the TLV type;
+- Length byte: bit 7 is reserved and must be zero; bits 0..6 are the Metadata
+  byte count;
+- Metadata bytes followed by zero padding to a 4-byte boundary.
+
+The RFC 9145 MAC TLV uses Metadata Class `0x0000` and Type `0x02`; the parser
+also recognizes RFC 9145 Type `0x03` as a MAC TLV. Its value is:
+
+```text
+uint16 Key Identifier (big endian)
+uint8  Mode: 1 = immutable NSH headers + metadata; 2 = also inner payload
+uint8  Algorithm: 1 = HMAC-SHA256-128; 2 = HMAC-SHA256-256
+bytes  Authentication tag (16 or 32 bytes)
+```
+
+The signed input is the complete NSH header/context region with `TTL`, `SI`,
+and the MAC tag slot zeroed. For `Mode = 2`, all bytes after the NSH header
+are appended. The tag is the truncated or full HMAC-SHA-256 output.
+
+## Embedding API
+
+```cpp
+#include "nsh_guard/nsh_guard.hpp"
+
+using namespace nshguard;
+
+NshPacket packet;
+packet.ttl = 63;
+packet.spi = 0x0A0B0C;
+packet.si = 10;
+packet.next_protocol = static_cast<std::uint8_t>(NextProtocol::Ipv4);
+packet.payload = inner_packet_bytes;
+
+Tlv policy_tlv;
+policy_tlv.metadata_class = POLICY_CONTEXT_CLASS;
+policy_tlv.type = POLICY_CONTEXT_TYPE;
+policy_tlv.critical = true;
+policy_tlv.value = hexDecode("01020304");
+packet.tlvs.push_back(policy_tlv);
+
+Bytes key = /* key material */;
+Bytes protected_frame;
+MacInfo mac;
+Status status = protectFrame(
+    packet, key, /*key_id=*/0x1001,
+    MacMode::HeadersMetadataAndPayload,
+    MacAlgorithm::HmacSha256_256,
+    protected_frame, &mac);
+
+ForwardingGuard guard;
+guard.addKey(KeyRecord{
+    0x1001, key, /*tenant=*/1, {0x0A0B0C},
+    /*valid_from=*/1700000000, /*valid_until=*/2000000000});
+guard.addRoute(PathRoute{
+    0x0A0B0C, /*tenant=*/1,
+    /*minimum_si=*/1, /*entry_si=*/10, /*expected_si=*/10,
+    /*require_exact_si=*/true, /*required_mac_mode=*/2});
+
+InspectionReport report;
+Status verdict = guard.inspectFrame(protected_frame, /*now_unix=*/1700000000, &report);
+if (!verdict.ok()) {
+    // Drop and log errorCodeName(verdict.code) and verdict.message.
+}
+```
+
+The built-in parser recognizes the documented policy TLV class/type as a
+singleton; applications can also use non-critical private TLVs.
+
+## Enforced Invariants
+
+- Reject Version != 0, nonzero base reserved bits, and invalid Length.
+- Reject malformed TLV length reserved bits, overruns, and nonzero padding.
+- Reject unknown critical TLVs, multiple MAC TLVs, and duplicate singleton
+  policy TLVs.
+- Reject `TTL == 0`, unknown SPIs, SI values above the configured entry,
+  SI below the legal interval, and SI values outside the expected chain step.
+- Reject missing MAC, `MD Type = 1` on a MAC-policy SPI, and MAC Mode below
+  the route requirement (for example Mode 1 on a Mode-2 policy).
+- Bind each Key Identifier to allowed SPIs and a Unix-time window; a valid tag
+  for tenant A cannot authorize tenant B's SPI.
+- Isolate `O=1` frames carrying ordinary IP/Ethernet/MPLS user data or an
+  unrecognized non-OAM payload protocol; recognized IOAM/SFC Active OAM and
+  empty probe headers are handled through the OAM path.
+
+## Layout
+
+- `include/nsh_guard/` — public C++17 headers.
+- `src/` — SHA-256, HMAC, NSH codec, RFC 9145 MAC engine, and policy guard.
+- `tests/test_nsh_guard.cpp` — self-contained assertion suite and CTest target.
