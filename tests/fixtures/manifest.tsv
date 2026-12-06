@@ -1,0 +1,37 @@
+benign.rpm	-	ok	compliant minimal RPM v4 package with valid region and SHA-256
+lead_truncated.rpm	FileTooShort	attack	image shorter than the 96-byte Lead
+lead_bad_magic.rpm	LeadMagic	attack	Lead magic bytes corrupted
+lead_bad_major.rpm	LeadVersion	attack	Lead major version is 2 instead of 3
+lead_bad_minor.rpm	LeadVersion	attack	Lead minor version is 1 instead of 0
+lead_bad_type.rpm	LeadType	attack	Lead type 9 is outside {0,1}
+lead_bad_sigtype.rpm	LeadSignatureType	attack	Lead signature_type is 6 instead of 5
+lead_name_no_nul.rpm	LeadNameNul	attack	Lead name[66] has no NUL terminator
+sig_bad_magic.rpm	HeaderMagic	attack	Signature Header intro magic corrupted
+sig_reserved_nonzero.rpm	HeaderReserved	attack	Signature Header reserved word is nonzero
+main_bad_magic.rpm	HeaderMagic	attack	Main Header intro magic corrupted
+main_truncated.rpm	HeaderTruncated	attack	Main Header intro cut off by end of file
+region_smuggle.rpm	RegionRilMismatch	attack	region trailer ril=9 while nindex=10 after smuggled tag
+region_positive_offset.rpm	RegionTrailerBadOffset	attack	region trailer signed offset is positive
+region_bad_trailer_tag.rpm	RegionTrailerBadTag	attack	region trailer tag field does not match 63
+region_bad_trailer_type.rpm	RegionTrailerBadType	attack	region trailer record type is INT32 instead of BIN
+region_bad_trailer_length.rpm	RegionTrailerBadLength	attack	region trailer record count is 8 instead of 16
+region_trailer_oob.rpm	RegionTrailerOutOfBounds	attack	region trailer pointer+16 escapes the data region
+region_duplicate_tag.rpm	DuplicateTag	attack	two tag-63 region index entries
+index_overlap.rpm	DataRangeOverlap	attack	two INT32 index entries claim overlapping data intervals
+misaligned_int16.rpm	MisalignedInteger	attack	INT16 offset 511 is odd
+misaligned_int32.rpm	MisalignedInteger	attack	INT32 offset 513 is not 4-aligned
+misaligned_int64.rpm	MisalignedInteger	attack	INT64 offset 522 is not 8-aligned
+string_unterminated.rpm	StringUnterminated	attack	second STRING_ARRAY entry runs to hsize without NUL
+dirindex_oob.rpm	DirIndexOutOfRange	attack	DIRINDEXES[1]=7 with DIRNAMES length 2
+filetable_count_mismatch.rpm	FileTableCountMismatch	attack	DIRNAMES count 3 differs from DIRINDEXES/BASENAMES count 2
+path_traversal.rpm	PathTraversal	attack	basename contains ../../../etc/passwd
+path_empty_basename.rpm	EmptyBasename	attack	BASENAMES entry is empty
+path_not_absolute.rpm	PathNotAbsolute	attack	DIRNAMES lacks a leading slash
+path_duplicate.rpm	DuplicatePath	attack	two file rows resolve to the same absolute path
+sig_size_mismatch.rpm	SignatureSizeMismatch	attack	RPMSIGTAG_SIZE=65 but payload is 64 bytes
+payload_size_mismatch.rpm	PayloadSizeMismatch	attack	RPMSIGTAG_PAYLOADSIZE=999 but payload is 64 bytes
+file_size_overflow.rpm	FileSizeOverflow	attack	LONGFILESIZES [UINT64_MAX,1] accumulates with overflow
+sha_tamper_tag.rpm	Sha256Mismatch	attack	RPMSIGTAG_SHA256 hex nibble altered
+sha_tamper_header.rpm	Sha256Mismatch	attack	Main Header byte flipped after the digest was computed
+sha_malformed.rpm	Sha256Malformed	attack	SHA-256 tag is 64 non-hex characters
+sha_missing.rpm	Sha256Missing	attack	Signature Header omits RPMSIGTAG_SHA256
