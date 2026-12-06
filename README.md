@@ -1,0 +1,7 @@
+应急集群通信终端协议栈在接入符合 APCO Project 25（TIA-102.AAAD）标准的空中密钥重配置（OTAR）密钥管理设施（KMF）时，需要实时解析并裁决二进制 KMM（Key Management Message）控制帧，防范攻击者重放历史 `ModifyKey` 指令、伪造源终端标识（RSI）注入弱算法密钥、劫持活跃密钥集（Keyset）或非法触发未认证 `Zeroize` 清零。请为该 C++17 终端协议栈交付可嵌入的 P25 OTAR KMM 认证与密钥状态机库。
+
+二进制 KMM 帧格式与密码学原语：完整编解码大端 KMM 报文——`MessageID`（覆盖 `ModifyKey`、`RekeyAck`、`Changeover`、`Zeroize`、`NegativeAck` 等核心指令）、16 位 `MessageLength`、`MessageFormat` 位域（响应请求、MAC 启用与加密标志）、3 字节 `DestinationRSI` 与 3 字节 `SourceRSI`、16 位单调消息序号 `MN`、9 字节 `MI`（Message Indicator）、1 字节 `ALGID`（区分 `AES-256`、`0x80` 明文与禁用弱算法）及 2 字节 `KID`（KEK 索引），随后为加密 KMM 载荷（包含 `KeysetID`、`SLN/CKR` 逻辑槽位与封装后的 `TEK`）及尾部 MAC 标签。库内自行实现标准 AES-256（OFB/CBC 载荷加解密）与 AES-256-CBC-MAC / AES-CMAC，不依赖任何第三方密码学库。
+
+跨状态不变量与攻击拦截：1）`ALGID` 防降级与 MAC 强制覆盖：安全策略要求仅接受 `AES-256` 保护的受控指令，凡 `MessageFormat` 剥离认证标志或 `ALGID` 降级为明文/弱算法一律拒收；MAC 必须覆盖自 `MessageID` 起至加密载荷末尾（含 `DestinationRSI`/`SourceRSI`/`MN`/`MI`/`KID`）的完整头部与正文，防头字段篡改；2）`(SourceRSI, KID)` 绑定与 `MN`/`MI` 严苛抗重放：按对端 `RSI` 与 `KEK` 维护独立防重放状态，校验 16 位 `MN` 严格落入前向有效滑动窗口并拒绝重复或回退的 `MN` 及复用 `MI`，同时拒绝 `DestinationRSI` 与本机不符的越界投递；3）`Keyset` 原子切换与 `Zeroize` 不可逆闭环：`ModifyKey` 写入备用 `Keyset` 时不得污染当前活跃通话 `TEK`，仅当收到合法认证的 `Changeover` 指令且目标 `Keyset` 完整就绪后方可原子切换；合法 `Zeroize` 指令必须即时擦除全部活跃与备用 `TEK` 槽位并阻断未重新注入前的加解密操作，未通过 MAC 校验的伪造 `Zeroize` 不得产生任何副作用。
+
+交付物仅依赖 C++17 标准库，无任何外部依赖，在 macOS 下以 `-Wall -Wextra` 零告警编译通过；附带自包含单元测试，验证 `ModifyKey`/`Changeover`/`Zeroize` 完整状态流、算法降级拒止、`MN`/`MI` 重放拦截、跨 `RSI` 欺骗阻断及原子密钥集隔离。
