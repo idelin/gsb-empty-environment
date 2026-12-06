@@ -1,0 +1,7 @@
+/build/
+/build-*/
+/example_state/
+*.o
+*.a
+*.dSYM/
+.DS_Store
