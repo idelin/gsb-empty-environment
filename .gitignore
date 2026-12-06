@@ -1,0 +1,14 @@
+build/
+build-*/
+*.o
+*.obj
+*.a
+*.dylib
+*.so
+cmake-build-*/
+CMakeCache.txt
+CMakeFiles/
+CTestTestfile.cmake
+cmake_install.cmake
+compile_commands.json
+.DS_Store
