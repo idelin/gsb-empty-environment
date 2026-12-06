@@ -1,11 +1,209 @@
-Texas Instruments Jacinto 7 / K3 异构片上系统在 CBASS 互连总线上部署区域型与通道化硬件防火墙，依据 8 位主控特权标识（`PrivID`）隔离安全核、实时核与外部加速器的共享访存。请用纯 C++17 标准库设计可嵌入固件安全管理层与互连仿真器的 CBASS 防火墙隔离仲裁库，供总线解码器调用。
+# CBASS Firewall Isolation Library
 
-库须按小端序解析区域槽位寄存器：`CONTROL`（`ENABLE`、`LOCK`、`BACKGROUND`、`CACHEABLE` 与异常上报位）、4KB 对齐闭区间 `START_ADDRESS`/`END_ADDRESS`，以及 3 组权限槽 `PERMISSION[0..2]`（8 位 `PRIV_ID` 或通配符 `0xC3`，配 16 位掩码区分安全/非安全、特权/用户、调试/数据及读写执行）。
+`cbass_firewall` is a C++17, standard-library-only firewall model for
+Texas Instruments Jacinto 7 / K3 CBASS-style interconnect decoders. It
+combines register-slot decoding, foreground/background arbitration,
+per-`PrivID` permission checks, atomic burst validation, irreversible
+locking, and channel-owner enforcement.
 
-核心硬件不变量：
-1. 前景区零重叠与背景区唯一性：已启用前景区（`BACKGROUND=0`）须满足 `START <= END` 且彼此区间严格不交叠；背景区（`BACKGROUND=1`）至多启用一个，仅未命中前景区时兜底。
-2. 精准 PrivID 优先：事务携带 `(PrivID, is_secure, is_priv, is_debug, op)` 命中区域时，若同时配置具体 `PRIV_ID` 与通配符 `0xC3`，强制执行具体 `PRIV_ID` 策略，防止通配放宽限制。
-3. 跨区与回绕原子拦截：总线突发 `[addr, addr + len)` 存在 64 位回绕、跨前景/背景边界或落入空洞时，按 4KB 逐段核验并原子拒绝半段越权。
-4. 不可逆锁与通道属主：`CONTROL.LOCK` 置位后禁止修改起止地址、权限槽或清锁；通道化防火墙绑定 `owner_priv_id`，非属主变更一律拦截并锁存违例。
+The library has no external dependencies and is usable from firmware
+management code or a host-side interconnect simulator.
 
-提供 C++17 源码、构建配置与单元测试，验证前景/背景裁决、区间重叠拒绝、精准 `PrivID` 覆盖通配、跨区越权拦截及锁定防篡改。
+## Build And Test
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+```
+
+The public header is `include/cbass/firewall.hpp`. A consumer can link
+the `cbass_firewall` target and include:
+
+```cpp
+#include "cbass/firewall.hpp"
+```
+
+## Register Slot Layout
+
+`decode_region_slot_le()` expects one 32-byte little-endian slot:
+
+| Offset | Word | Meaning |
+|---:|---:|---|
+| `0x00` | 32-bit | `CONTROL` |
+| `0x04` | 32-bit | `START_ADDRESS[31:0]` |
+| `0x08` | 32-bit | `START_ADDRESS[63:32]` |
+| `0x0C` | 32-bit | `END_ADDRESS[31:0]` |
+| `0x10` | 32-bit | `END_ADDRESS[63:32]` |
+| `0x14` | 32-bit | `PERMISSION[0]` |
+| `0x18` | 32-bit | `PERMISSION[1]` |
+| `0x1C` | 32-bit | `PERMISSION[2]` |
+
+`encode_region_slot_le()` emits the same layout. Decoding and encoding
+read bytes explicitly, so they are independent of host endianness.
+Register decoding only checks the image length; alignment and ordering
+are validated when the decoded slot is written to a `Firewall`.
+
+### CONTROL Bits
+
+| Bit | Flag |
+|---:|---|
+| 0 | `ControlEnable` |
+| 1 | `ControlLock` |
+| 2 | `ControlBackground` |
+| 3 | `ControlCacheable` |
+| 4 | `ControlReportSecure` |
+| 5 | `ControlReportNonsecure` |
+| 6 | `ControlReportPrivilege` |
+| 7 | `ControlReportDebug` |
+
+Reporting bits are preserved by the register codec. Violations are also
+latched in the `Firewall` object for firmware inspection.
+
+### PERMISSION Word And Mask
+
+In each permission word:
+
+- Bits `7:0` are the 8-bit `PRIV_ID`.
+- Bits `23:8` are the 16-bit permission mask.
+- Bits `31:24` are reserved and read as zero.
+
+`PRIV_ID == 0xC3` is the wildcard. Every other 8-bit value is an exact
+identity. Every permission word decoded from a register image is marked
+configured. Programmatically default-constructed slots are ignored until
+assigned a value; `{priv_id, mask}` construction marks a slot configured,
+which allows an explicit `mask == 0` deny policy.
+
+Permission mask bits:
+
+| Bit | Flag |
+|---:|---|
+| 0 | `PermissionRead` |
+| 1 | `PermissionWrite` |
+| 2 | `PermissionExecute` |
+| 3 | `PermissionSecure` |
+| 4 | `PermissionNonsecure` |
+| 5 | `PermissionPrivileged` |
+| 6 | `PermissionUser` |
+| 7 | `PermissionDebug` |
+| 8 | `PermissionData` |
+
+A transaction requires one flag from each relevant pair plus its
+operation flag:
+
+```text
+secure/nonsecure + privileged/user + debug/data + read/write/execute
+```
+
+## Region Semantics
+
+`START_ADDRESS` and `END_ADDRESS` must both be 4KB aligned. They denote
+an inclusive closed page range: pages from `START_ADDRESS` through
+`END_ADDRESS` are covered. For example, `[0x1000, 0x3000]` covers the
+pages beginning at `0x1000`, `0x2000`, and `0x3000`.
+
+Enabled foreground regions must not overlap. Enabled backgrounds are
+limited to one and are consulted only when no foreground region contains
+the relevant 4KB page. A disabled region does not participate in
+arbitration or foreground/background cardinality checks, but its address
+layout is still validated when written.
+
+For each page in a burst, the selected region's permission slots are
+evaluated as follows:
+
+1. If at least one concrete slot matches the transaction `PrivID`, only
+   concrete slots can authorize the access. Wildcards are ignored. Every
+   matching concrete policy must permit the request; any concrete deny is
+   final.
+2. If no concrete slot matches, wildcard slots may authorize the access.
+3. The access is allowed only when a selected slot mask contains every
+   required bit.
+
+This ordering prevents a permissive wildcard from weakening a concrete
+`PrivID` policy.
+
+## Burst Atomicity
+
+`check_access()` validates `[address, address + length)`. It rejects:
+
+- zero-length requests;
+- 64-bit end-address overflow;
+- invalid operation values;
+- pages with no active foreground or background region;
+- pages whose selected region denies permission.
+
+A burst that crosses foreground, background, or region boundaries is
+checked as contiguous 4KB segments. A denial on any segment rejects the
+whole burst; the interface never reports or applies a partial transfer.
+The first unauthorized page is reported in `fault_page`, and
+`slot_index` identifies the denying region slot when applicable.
+
+## Locking And Channel Ownership
+
+`CONTROL.LOCK` makes a configured region slot immutable through this API.
+Addresses, permissions, enabling/background configuration, reporting bits,
+and the lock bit itself cannot be changed afterward. There is intentionally
+no path to clear a lock. A rejected write leaves the prior slot unchanged
+and latches a configuration violation.
+
+For a channelized firewall, construct the object with
+`FirewallOptions::owner_priv_id`. Only that exact writer `PrivID` can
+modify slots or clear a latched violation. Any non-owner attempt is
+rejected, leaves state unchanged, and replaces the latched violation with
+the newest violation record. `violation_count()` remains cumulative.
+
+## Example
+
+```cpp
+#include "cbass/firewall.hpp"
+
+cbass::RegionConfig region;
+region.control.enable = true;
+region.start_address = 0x0010'0000;
+region.end_address = 0x0010'3000;
+region.permissions[0] = {
+    0x21, cbass::PermissionRead | cbass::PermissionSecure |
+          cbass::PermissionPrivileged | cbass::PermissionData
+};
+region.permissions[1] = {
+    cbass::kWildcardPrivId,
+    cbass::PermissionRead | cbass::PermissionWrite |
+        cbass::PermissionSecure |
+        cbass::PermissionPrivileged | cbass::PermissionData
+};
+
+cbass::Firewall firewall(8, 0x77);
+cbass::ConfigResult write = firewall.write_region(0, region, 0x77);
+
+cbass::AccessRequest access;
+access.priv_id = 0x21;
+access.is_secure = true;
+access.is_privileged = true;
+access.operation = cbass::AccessOperation::Write;
+access.address = 0x0010'0000;
+access.length = 0x100;
+
+cbass::AccessDecision decision = firewall.check_access(access);
+if (!decision.allowed) {
+    // decision.reason == cbass::Reason::PermissionDenied
+    // The concrete 0x21 policy overrides the wildcard policy.
+}
+```
+
+## Tests
+
+The CTest suite covers:
+
+- foreground precedence and background fallback;
+- foreground overlap and background uniqueness rejection;
+- concrete `PrivID` precedence over wildcard permission;
+- secure/nonsecure, privileged/user, debug/data, and R/W/X mask checks;
+- multi-page bursts crossing region and background boundaries;
+- hole and 64-bit overflow rejection with whole-transaction denial;
+- irreversible lock enforcement;
+- channel owner mutation rejection and violation latching;
+- little-endian slot decode/encode.
+
+`Firewall` does not provide internal synchronization; callers should
+serialize configuration and access checks if one instance is shared
+between threads.
