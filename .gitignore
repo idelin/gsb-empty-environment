@@ -1,0 +1,10 @@
+build/
+build-*/
+cmake-build-*/
+*.o
+*.a
+*.so
+*.dylib
+la64_isol_tests
+la64_demo
+.DS_Store
