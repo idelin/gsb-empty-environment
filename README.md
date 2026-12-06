@@ -1,11 +1,143 @@
-Renesas SuperH SH-4A 处理器采用 64 项统一 TLB（UTLB）与 4 项指令 TLB（ITLB）分离结构，结合 ASID 与高速存储队列（Store Queue，SQ）控制用户态与特权态地址隔离。请用纯 C++17 标准库构建可嵌入 SH-4A 核仿真层的 MMU 与 SQ 隔离引擎，供访存与取指通路调用。
+# SH-4A MMU / Store Queue Isolation Engine
 
-引擎须建模 32 位寄存器与表项：`MMUCR`（`AT` 使能、`TI` 失效、`SV` 单虚址模式、`SQMD` 队列特权模式）、`PTEH`（22 位 `VPN` 与 8 位 `ASID`）、`PTEL`（`PPN`、`V`、`SZ1:SZ0` 四档页尺寸 1KB/4KB/64KB/1MB、`PR` 两比特权限、`SH` 共享、`C`/`WT`/`D`）及 `QACR0`/`QACR1` 目标区寄存器。
+Pure C++17 implementation of an embeddable Renesas SuperH SH-4A MMU and Store Queue
+(SQ) isolation layer. It has no third-party dependencies and can be linked into an
+SH-4A core simulator for data load/store and instruction-fetch paths.
 
-核心硬件不变量：
-1. 多尺寸掩码与多路命中：按 `SZ1:SZ0` 屏蔽 `VPN` 低位匹配；`SH=0` 且 `SV=0` 时必须匹配 `PTEH.ASID`；UTLB 或 ITLB 同次翻译命中两条及以上有效项时，立即触发 `TLB_MULTI_HIT` 异常中止访存。
-2. 特权边界与脏位检查：用户态（`SR.MD=0`）禁止访问 `0x80000000` 及以上内核区，按 `PR` 严格裁决只读/读写；写入 `D=0` 的可写页须触发初始写异常而非静默写入。
-3. Store Queue 特权隔离：访问 `0xE0000000–0xE3FFFFFF` 时，若 `SQMD=1` 严禁用户态写入；执行 `PREF` 冲刷 32 字节突发至物理目标时，`AT=1` 须经 UTLB 校验目标写权限，`AT=0` 校验 `QACR0`/`QACR1` 未落入受保护物理区。
-4. 跨页原子性：多字节读写跨页边界时拆分为前后两页分别鉴权，任一半段失败原子回滚。
+## Build and Test
 
-提供 C++17 源码、构建脚本与单元测试，涵盖四档页尺寸、ASID 拦截、多路命中异常、`SQMD=1` 阻断及跨页越权回滚。
+```bash
+./build.sh
+```
+
+The script configures the CMake project, builds `libsh4_mmu.a` and
+`sh4_mmu_tests`, then runs CTest. The default build directory is `build/`; override
+it with `BUILD_DIR=/path/to/build ./build.sh`.
+
+A direct compiler check is also possible:
+
+```bash
+clang++ -std=c++17 -Wall -Wextra -Wpedantic -Iinclude \
+  src/mmu_engine.cpp tests/test_mmu_engine.cpp -o sh4_mmu_tests
+./sh4_mmu_tests
+```
+
+The unit suite contains 173 assertions covering:
+
+- 1 KB, 4 KB, 64 KB and 1 MB page-size masks and physical translation.
+- ASID mismatch, shared (`SH=1`) and single-virtual (`SV=1`) matching.
+- UTLB and ITLB multiple-hit exceptions.
+- User-mode kernel-area rejection above `0x80000000`.
+- `PR` read/write adjudication and `D=0` initial-write exceptions.
+- `MMUCR.SQMD=1` user-mode SQ write/PREF blocking.
+- `PREF` 32-byte flush with `AT=1` UTLB write checks.
+- `PREF` with `AT=0`, `QACR0`/`QACR1` decoding and protected-physical-range rejection.
+- Successful two-page accesses, denied second segments, and transaction rollback.
+- ITLB fetch and `MMUCR.TI` invalidation.
+
+## Layout
+
+- `include/sh4_mmu/sh4_mmu.hpp` — public registers, result types, memory interface and engine API.
+- `src/mmu_engine.cpp` — TLB matching, permission checks, transactions and SQ/PREF behavior.
+- `tests/test_mmu_engine.cpp` — dependency-free unit tests and CTest entry point.
+- `CMakeLists.txt` — static library and test target.
+- `build.sh` — configure, build and test script.
+
+## Register Model
+
+The engine uses 32-bit register values and explicit SH-4-compatible masks:
+
+| Register / field | Model encoding |
+| --- | --- |
+| `MMUCR.AT` | `0x00000001` |
+| `MMUCR.SV` | `0x00000002` |
+| `MMUCR.TI` | `0x00000004`; writing it invalidates both modeled TLBs and the bit is self-cleared in the stored register |
+| `MMUCR.SQMD` | `0x00000200` |
+| `PTEH.VPN` | bits `31:10`, mask `0xFFFFFC00` |
+| `PTEH.ASID` | bits `7:0`, mask `0x000000FF` |
+| `PTEL.V` | bit `0` |
+| `PTEL.SZ1:SZ0` | bits `2:1`; code `0=4 KB`, `1=1 KB`, `2=64 KB`, `3=1 MB` |
+| `PTEL.PR1:PR0` | bits `4:3` |
+| `PTEL.SH` / `C` / `WT` / `D` | bits `5` / `6` / `7` / `8` |
+| `PTEL.PPN` | bits `31:10` |
+| `QACR0` / `QACR1` | `AREA[2:0]` in bits `4:2`; the decoded physical area base is `(raw >> 2 & 7) << 29` |
+
+`make_ptel(...)` and `pteh_for_virtual_address(...)` construct correctly encoded
+entries. `write_mmucr(...)`, `write_qacr(...)`, `add_utlb(...)` and `add_itlb(...)`
+provide the register/TLB entry path.
+
+## Matching and Protection Rules
+
+A TLB candidate must be valid and match the page-size-masked VPN. When `SV=0` and
+`SH=0`, its `PTEH.ASID` must equal the request ASID. If two or more valid entries
+match one UTLB or ITLB lookup, the engine returns `FaultCode::TlbMultiHit` and the
+memory or fetch operation is aborted.
+
+The modeled `PR` matrix is:
+
+| `PR` | User read | User write | Supervisor read | Supervisor write |
+| --- | --- | --- | --- | --- |
+| `0` | no | no | yes | no |
+| `1` | yes | no | yes | no |
+| `2` | no | no | yes | yes |
+| `3` | yes | yes | yes | yes |
+
+A permitted write to an entry with `D=0` returns `FaultCode::InitialWriteFault`
+without modifying memory. Simulation software can then set `PTEL.D` and retry,
+matching the SH-4 initial-page-write exception flow.
+
+User mode (`SR.MD=0`, represented by `Privilege::User`) cannot access
+`0x80000000` and above except for the special Store Queue window
+`0xE0000000–0xE3FFFFFF`.
+
+## Store Queue Flow
+
+Writes to the SQ window are accepted into two 32-byte queue slots. With
+`MMUCR.SQMD=1`, user-mode SQ writes and user-mode `PREF` flushes are rejected with
+`StoreQueuePrivilegeViolation`.
+
+`execute_pref(...)` flushes exactly 32 bytes:
+
+- With `AT=1`, the SQ address is translated through the 64-entry UTLB as a write
+  access; `PR` and `D` are enforced and the translated physical address receives
+  the burst.
+- With `AT=0`, the queue selects `QACR0` or `QACR1`; the decoded QACR physical
+  area is checked against ranges added with
+  `add_protected_physical_range(...)`. An overlap returns
+  `StoreQueueProtectionViolation` before the burst is written.
+
+## Cross-Page Atomicity
+
+Multi-byte accesses are split at the boundary of the matching TLB page size
+(4 KB in `AT=0` direct mode). Every segment is translated and authorized
+independently. For writes, all destination bytes are snapshotted after
+authorization and before commit; if a physical backend write fails, earlier
+segments are restored and the outcome is `TransactionRolledBack`. A denied later
+segment fails before any write is committed.
+
+## Embedding Example
+
+```cpp
+#include "sh4_mmu/sh4_mmu.hpp"
+
+sh4mmu::FlatPhysicalMemory memory(0x00000000u, 4u * 1024u * 1024u);
+sh4mmu::MmuEngine mmu(&memory);
+
+mmu.set_at(true);
+mmu.set_asid(0x10);
+mmu.add_utlb(
+    sh4mmu::pteh_for_virtual_address(0x00001000u, 0x10),
+    sh4mmu::make_ptel(0x00100000u, sh4mmu::PageSizeCode::FourKiloByte, 3));
+
+const std::uint8_t data[4] = {1, 2, 3, 4};
+auto result = mmu.write(0x00001000u, data, sizeof(data),
+                        sh4mmu::Privilege::User, 0x10);
+if (!result.ok) {
+    // Handle result.fault.code as an SH-4 exception/abort condition.
+}
+
+auto instruction = mmu.fetch(0x00001000u, 2, sh4mmu::Privilege::User, 0x10);
+```
+
+For an existing simulator bus, implement `IPhysicalMemory` and pass its pointer to
+`MmuEngine`; the engine does not own the backend.

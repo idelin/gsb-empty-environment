@@ -1,0 +1,9 @@
+# Generated build directories
+/build/
+/build-verify/
+
+# Local compiler artifacts
+*.o
+*.a
+*.su
+*.dSYM/
