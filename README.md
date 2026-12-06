@@ -1,0 +1,7 @@
+高速外设安全控制器在执行 USB Type-C Authentication Specification（基于 USB-PD 3.1 Extended Message）对接入线缆、扩展坞或充电器进行硬件身份鉴权时，需防范克隆外设利用证书分片偏移走私、多槽位摘要混淆、协议版本降级或重放历史挑战响应来骗取高功率供电与 PCIe/USB4 数据通路授权。请为该 C++17 控制器宿主交付可嵌入的 USB-PD 3.1 Authentication 认证状态机库。
+
+协议消息帧与密码学绑定：严格解析并生成二进制认证报文头（1 字节 `ProtocolVersion=0x10`、1 字节 `MessageType`、1 字节 `Param1`、1 字节 `Param2`），完整覆盖 6 类核心交互：`GET_DIGESTS`/`DIGESTS`（`SlotMask` 8 位槽位掩码 + 对应 32 字节 SHA-256 证书链摘要列表）、`GET_CERTIFICATE`/`CERTIFICATE`（16 位小端 `Offset` 与 `Length` 分片请求及载荷返回）、`CHALLENGE`（32 字节随机挑战 `Nonce`）与 `CHALLENGE_AUTH`（含 `MinProtocolVersion`、`MaxProtocolVersion`、`Capabilities`、`OrgName`、`CertChainHash`、`Salt`、`ContextHash` 及 64 字节签名）。库内自行实现标准 SHA-256，ECDSA-P256 签名验证与证书链叶公钥提取由调用方通过确定性回调注入。
+
+跨阶段耦合不变量与防克隆拦截：1）协议版本防降级与槽位一致性：校验所有报文 `ProtocolVersion` 严格为 `0x10`，`DIGESTS` 返回的槽位掩码须为 `GET_DIGESTS` 请求掩码的非空子集且摘要总字节数与置位数精确匹配；一旦选定目标槽位（0–7），后续 `GET_CERTIFICATE` 与 `CHALLENGE` 必须绑定同一槽位，拦截跨槽位混用；2）证书链分片严格重组与越界拦截：按 `(Offset, Length)` 重组最大 4KB 证书链，验证 `Offset + Length` 不发生 16 位溢出且不超出总长声明，拒绝重叠覆盖已接收区间、空洞未补齐即进入挑战阶段或重组后 SHA-256 摘要与 `DIGESTS` 阶段缓存值不一致的伪造链；3）转录绑定与防重放挑战：`CHALLENGE_AUTH` 的签名必须覆盖完整握手转录 `M1 || M2`（将 `CHALLENGE` 完整请求与 `CHALLENGE_AUTH` 除签名外全部字段串联计算 SHA-256），同时核对响应内 `CertChainHash` 与已验证证书链一致、请求 `Nonce` 单次消耗不可重放，且未完成证书摘要核对前收到 `CHALLENGE_AUTH` 须直接拒止并维持未授权降级供电态。
+
+整库仅使用 C++17 标准库，无第三方依赖，可在 macOS 环境开启 `-Wall -Wextra` 零警告通过编译；随库提供自包含单元测试集，覆盖完整三阶段认证放行、分片重叠与摘要失配阻断、槽位混淆拦截、协议版本降级拒绝以及 `M1 || M2` 篡改与 `Nonce` 重放拦截。
