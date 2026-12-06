@@ -1,0 +1,17 @@
+# CMake / build artifacts
+/build/
+/cmake-build-*/
+*.o
+*.obj
+*.a
+*.so
+*.dylib
+*.exe
+
+# Editor / OS
+.DS_Store
+.idea/
+.vscode/
+
+# Local scratch
+*.log
