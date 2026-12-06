@@ -1,0 +1,10 @@
+/build/
+/build-*/
+/build-stale-ar/
+*.o
+*.obj
+*.a
+*.so
+*.dylib
+*.dSYM/
+*.log
