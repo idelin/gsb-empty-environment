@@ -1,0 +1,13 @@
+/build/
+/build-check/
+/build-*/
+*.o
+*.a
+*.obj
+*.exe
+/kat_oracle.tmp.js
+/gen_k.tmp.cpp
+/gen_k_check.tmp.js
+/crypto_check.tmp.cpp
+/hash_print.tmp.cpp
+.DS_Store
