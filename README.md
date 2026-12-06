@@ -1,1 +1,88 @@
-零信任主机移动性与多宿主 overlay 隧道守护进程需要可导入的纯 Go 标准库包，依据 RFC 7401 完整实现 HIPv2（Host Identity Protocol Version 2）控制面四步基础交换（I1、R1、I2、R2）与 UPDATE 报文的安全校验及状态机。包需按大端线格式编解码 40 字节固定 HIP 报头（Next Header、Header Length、Packet Type、Version=2、Checksum、Controls 及 128 位 Sender/Receiver HIT）与 TLV 参数列表，强制校验所有参数 Type 严格升序排列且 8 字节边界填充为零，防止参数重排走私。密码学校验层须用 Go 标准库实现 ORCHIDv2（RFC 7343）主机标识标签推导，核验 HOST_ID 中的 ECDSA P-256 公钥确实绑定至 Sender HIT；实现 R1 PUZZLE 与 I2 SOLUTION 的 RHASH（SHA-256）前导 K 位零难度验证及无状态 R1_COUNTER 匹配，防止计算资源耗尽与反射放大；完成 ECDH P-256 共享密钥与 KEYMAT 派生，按规范顺序剥离后续参数并常量时间校验 HMAC_2、HMAC（HMAC-SHA-256）与 HIP_SIGNATURE（ECDSA）。状态机维护已消费拼图解与单调 UPDATE_ID，阻断 I2 拼图重放、HIT 冒充、跨状态乱序跃迁及参数截断篡改。提供详尽 Go 单元测试覆盖完整四步握手、拼图难度不足、参数乱序与重放拦截。
+# HIPv2 control plane
+
+`formal.local/w07-94af433d6d` is a pure Go, standard-library-only implementation
+of the RFC 7401 HIPv2 control plane. The root package is named `hip`.
+
+The package provides:
+
+- Big-endian encoding and decoding of the fixed 40-byte HIPv2 header and
+  the 8-byte-aligned parameter TLV list.
+- Strict rejection of duplicate or non-ascending parameter types and
+  non-zero parameter padding.
+- ORCHIDv2 (RFC 7343) HIT derivation, ECDSA P-256 HOST_ID parsing, and
+  proof that a HOST_ID public key is bound to the Sender HIT.
+- SHA-256 RHASH puzzles, constant-work caps, stateless PUZZLE opaque
+  tokens, R1_COUNTER replay checks, and consumed-solution tracking.
+- P-256 ECDH, RFC 7401 KEYMAT expansion, HMAC-SHA-256 verification,
+  HIP_MAC/HIP_MAC_2 coverage rules, and ECDSA HIP_SIGNATURE handling.
+- I1/R1/I2/R2 and UPDATE state machines that reject out-of-order
+  transitions, HIT impersonation, truncated messages, and replayed
+  puzzle solutions or UPDATE sequence numbers.
+
+## Wire format
+
+```go
+id, _ := hip.GenerateHostIdentity()
+peer := hip.HIT{}
+
+p := hip.NewPacket(hip.PacketI1, id.HIT, peer)
+p.SetParameter(hip.ParamHITSuiteList, []byte{hip.HITSuiteECDSA_P256_SHA256})
+wire, err := p.Marshal()
+parsed, err := hip.ParsePacket(wire)
+```
+
+`Marshal` computes the packet-only checksum used by this self-contained
+package. For an actual IP envelope, build the RFC 7401 IPv4 or IPv6
+pseudo-header and use `MarshalWithPseudoHeader` /
+`ParsePacketWithPseudoHeader`:
+
+```go
+prefix, _ := hip.IPv6PseudoHeader(sourceIP, destinationIP, len(wire))
+wire, _ = p.MarshalWithPseudoHeader(prefix)
+parsed, _ = hip.ParsePacketWithPseudoHeader(wire, prefix)
+```
+
+## Base exchange
+
+```go
+initiator, _ := hip.NewInitiator(hip.Config{
+    PrivateKey: initiatorKey,
+    PeerHIT:    &responderHIT,
+})
+responder, _ := hip.NewResponder(hip.Config{
+    PrivateKey:        responderKey,
+    PeerHIT:           &initiatorHIT,
+    PuzzleDifficulty:  8,
+})
+
+i1, _ := initiator.Start()
+r1, _ := responder.HandleI1(i1)
+i2, _ := initiator.HandleR1(r1)
+r2, _ := responder.HandleI2(i2)
+_, _ = initiator.HandleR2(r2)
+```
+
+Both machines end in `hip.StateEstablished` and contain identical
+`KeySet.Raw` KEYMAT. `responder.ConsumedPuzzleCount()` records the
+solution that may no longer be replayed.
+
+## UPDATE
+
+After establishment, either role can create a HMAC- and ECDSA-protected
+UPDATE with a monotonic 32-bit SEQ value:
+
+```go
+update, _ := initiator.CreateUpdate()
+err := responder.HandleUpdate(update)
+```
+
+`HandleUpdate` verifies HMAC-SHA-256 in constant time, then verifies the
+ECDSA signature, and only then advances the monotonic UPDATE_ID. Reusing
+an old packet returns `hip.ErrUpdateReplay`.
+
+## Testing
+
+```sh
+go test ./...
+go test -race ./...
+```
