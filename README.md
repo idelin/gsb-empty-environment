@@ -1,7 +1,132 @@
-虚拟化磁盘镜像安全审核管线在检测不可信来源的 DragonFly BSD HAMMER2 文件系统镜像时，面临攻击者构造畸形多副本卷头（Volume Header）、篡改 128 字节 `blockref` 块阶数造成物理偏移越界、在 `sroot`/`freemap` 基数树（Radix Tree）中植入父子环路或共享间接节点展开炸弹，以及制造 Freemap 位图与活跃元数据块的空闲空间别名冲突，进而诱发内核文件系统驱动越界读写、死循环拒绝服务或二次分配覆盖活跃 Inode。请使用 C++17 为该审核管线交付可嵌入的 HAMMER2 镜像静态漏洞检测静态库（通过 CMake 构建），精准拦截恶意镜像并放行合法镜像。
+# HAMMER2 Image Static Audit Library
 
-三层小端二进制镜像布局模型：1）多副本 64KB `Volume Header`（支持最多 4 个对齐槽位）：校验 8 字节魔数 `0x1130201105060708`、`version`、事务代次 `mirror_tid`、`volu_size`、头部 CRC32（库内自实现标准 IEEE CRC32）以及内嵌的 `sroot_blockset`（4 条 128 字节 `blockref`）与 `freemap_blockset`（4 条 128 字节 `blockref`），按规范在所有 CRC 合法且魔数匹配的卷头副本中选取最高 `mirror_tid` 副本作为活跃根；2）128 字节 `hammer2_blockref_t` 基数树节点：解码 `type`（`EMPTY`/`INODE`/`INDIRECT`/`DATA`/`FREEMAP_NODE`/`FREEMAP_LEAF`）、`methods`、64 位基数键 `key` 与键位宽 `keybits`（覆盖键区间 `[key, key + 2^keybits - 1]`）、`mirror_tid`、`data_off`（低 6 位 `radix` 编码物理块尺寸 `1ULL << radix`，高 58 位清零低 6 位后为物理字节偏移）及块内容校验值；3）`FREEMAP_LEAF` 物理分配位图：每 2 位编码一个 16KB 物理槽位状态（`00` 未分配、`01` 保留、`10` 待回收、`11` 已分配）。
+`hammer2_audit` is a C++17, standard-library-only static library for offline
+security review of untrusted DragonFly BSD HAMMER2-style disk images. It parses
+the three-layer little-endian layout used by this audit model and rejects
+malformed volume headers, physical-range aliases, radix-tree cycles/DAG sharing,
+key-range violations, and Freemap free-space aliasing.
 
-攻击面与跨层耦合漏洞裁决：1）物理偏移越界、非法块阶数与区间重叠检测：对每条非空 `blockref`，校验 `radix` 严格落入 `[6, 16]`（64B–64KB 合法块阶数）、物理偏移按 `1ULL << radix` 精确对齐、`offset + size` 无 64 位溢出且严格位于 `[0, volu_size]` 及镜像文件长度内，同时禁止任何树节点或数据块覆盖 64KB 卷头区；构建物理字节占用区间索引，拦截活跃间接元数据块之间、或元数据块与数据块之间的物理区间重叠（含部分重叠与跨类型别名）；2）Radix Tree 有向环路、DAG 展开炸弹与键区间破坏：以非递归受控遍历同时扫描 `sroot_blockset` 与 `freemap_blockset`，拦截子 `blockref` 指向祖先物理块形成的有向环路、多个父节点共享同一 `INDIRECT`/`FREEMAP_NODE` 块制造指数级 DAG 展开炸弹，以及子节点 `keybits >= parent.keybits`、子键区间越出父节点 `[key, key + 2^keybits - 1]` 或同层兄弟键区间重叠；3）Freemap 空闲空间别名（Free-Space Aliasing）与全副本失效检测：将 `sroot_blockset` 遍历出的全部活跃物理块区间映射回 `freemap_blockset` 解析出的 2-bit 位图状态，凡发现任一活跃元数据或数据块对应的 16KB 槽位在 Freemap 中被标为 `00`（未分配）或无有效 `FREEMAP_LEAF` 覆盖，立即报出高危空闲别名漏洞码；若全部卷头副本均损坏或 `volu_size` 与文件尺寸冲突亦须明确报错。
+The project also builds a small CLI and a self-contained unit-test executable.
 
-全库严格限定使用 C++17 标准库，无第三方依赖，在 macOS 环境启用 `-Wall -Wextra` 零警告通过编译；随库附带自包含单元测试，构造合法最小 HAMMER2 镜像（含有效多副本卷头、基数树与一致 Freemap）验证零误报，并逐项构造非法 `radix`/偏移越界、物理块重叠、Radix Tree 父子环路与 DAG 炸弹、键区间越界及 Freemap 空闲别名冲突攻击样本验证精准检出。
+## Build and Test
+
+```sh
+cmake -S . -B build
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+```
+
+The library is `build/libhammer2_audit.a`; the CLI is
+`build/hammer2_audit_cli`. The CLI returns `0` for a clean image, `1` when one
+or more audit findings are present, and `2` for usage errors.
+
+With Apple Command Line Tools where `/usr/bin/ar` is an inactive `xcode-select`
+shim, CMake automatically prefers
+`/Library/Developer/CommandLineTools/usr/bin/ar` and `ranlib` when present.
+
+## Embedding
+
+```cpp
+#include "hammer2_audit/hammer2_audit.hpp"
+
+int main(int argc, char** argv) {
+    h2audit::AuditResult result = h2audit::auditFile(argv[1]);
+    std::cout << result.report();
+    return result.clean ? 0 : 1;
+}
+```
+
+For an in-memory image, use `h2audit::auditBytes(data, size)` or
+`h2audit::auditVector(image)`. `AuditResult::hasCode(h2audit::Code::RadixCycle)`
+and `AuditResult::find(...)` provide machine-readable verdicts.
+
+## Implemented Layout Contract
+
+All multi-byte integers are little-endian.
+
+- Volume header slot size: `65536` bytes; up to four slots at
+  `slot * 65536`.
+- Volume magic: `0x1130201105060708` stored as a little-endian `uint64`.
+- Header fields:
+  - version `uint32` at offset `8`; supported version is `1`.
+  - `mirror_tid` `uint64` at offset `16`.
+  - `volu_size` `uint64` at offset `24`.
+  - `sroot_blockset` at offset `64`: four `128`-byte `blockref` values.
+  - `freemap_blockset` at offset `576`: four `128`-byte `blockref` values.
+  - IEEE CRC32 `uint32` at offset `1088`, calculated over header bytes
+    `[0, 1088)`.
+- The active header is the CRC-valid, magic-matching candidate with the highest
+  `mirror_tid`; ties select the higher slot.
+
+Each `hammer2_blockref_t` is exactly `128` bytes:
+
+| Offset | Size | Field |
+|---:|---:|---|
+| `0` | 1 | type: `EMPTY=0`, `INODE=1`, `INDIRECT=2`, `DATA=3`, `FREEMAP_NODE=4`, `FREEMAP_LEAF=5` |
+| `1` | 1 | methods |
+| `2` | 2 | flags |
+| `8` | 8 | radix-tree key |
+| `16` | 8 | key bit width |
+| `24` | 8 | mirror transaction id |
+| `32` | 8 | `data_off`; low 6 bits are `radix`, high bits cleared of low 6 form the physical offset |
+| `40` | 4 | block content checksum |
+
+The physical block size is `1ULL << radix`. Legal `radix` values are `[6, 16]`,
+covering 64 bytes through 64 KiB. A key with width `keybits` covers the closed
+interval `[key, key + 2^keybits - 1]`.
+
+A `FREEMAP_LEAF` payload is a raw 2-bit bitmap. Each bitmap byte encodes four
+16 KiB physical slots; state values are `00` unallocated, `01` reserved,
+`10` pending reclaim, and `11` allocated. The leaf key is the absolute index of
+its first 16 KiB slot, and its key interval matches `bitmap_bytes * 4` entries.
+
+## Detection Coverage
+
+- Volume magic/version/CRC validation, highest-`mirror_tid` replica selection,
+  all-replica failure, and `volu_size`/image-length conflict.
+- Invalid radix, bad physical alignment, 64-bit range overflow, out-of-volume
+  and out-of-file offsets, and coverage of any 64 KiB volume-header slot.
+- Sort-and-sweep physical interval indexing for partial and identical overlaps,
+  including metadata/data and cross-type aliases.
+- Non-recursive DFS with an active ancestor set and an expanded-block set:
+  - ancestor physical-block cycles;
+  - shared `INDIRECT`/`FREEMAP_NODE` blocks and exponential DAG expansion;
+  - child `keybits >= parent.keybits`;
+  - child key intervals outside the parent interval;
+  - overlapping sibling key intervals.
+- Freemap resolution for every reachable leaf and alias checks for all active
+  `sroot` blocks: missing leaf coverage or a `00` unallocated 16 KiB slot raises
+  `FREEMAP_LEAF_MISSING` or `FREEMAP_UNALLOCATED_ALIAS`.
+- Bounded traversal and finding collection to prevent malformed-tree resource
+  exhaustion.
+
+## Tests
+
+`tests/test_hammer2_audit.cpp` contains the self-contained tests.
+`tests/image_builder.hpp` builds a valid four-replica image with an
+`sroot` indirect/inode/data chain and a consistent Freemap, plus a compact
+shared-node DAG bomb. The tests assert zero findings for the valid image and
+presence of the exact vulnerability code for each attacked sample:
+
+- invalid `radix` (`5` and `17`);
+- out-of-volume/out-of-file and unaligned offsets;
+- physical interval overlap;
+- radix parent/child cycle;
+- shared-node DAG bomb;
+- key-bit regression, parent interval escape, and sibling overlap;
+- Freemap unallocated alias and missing leaf coverage;
+- four corrupted header CRCs, bad magic in every replica, and volume-size
+  conflict.
+
+The code compiles cleanly with Apple Clang using
+`-std=c++17 -Wall -Wextra -Wpedantic -Werror`, and the tests also pass under
+AddressSanitizer and UndefinedBehaviorSanitizer.
+
+## Repository Layout
+
+- `include/hammer2_audit/hammer2_audit.hpp`: public C++17 API and format codes.
+- `src/hammer2_audit.cpp`: CRC32, parsing, traversal, indexing, and verdicts.
+- `tools/hammer2_audit_main.cpp`: command-line scanner.
+- `tests/image_builder.hpp`: deterministic test-image builder and mutation helpers.
+- `tests/test_hammer2_audit.cpp`: unit and attack-regression tests.
+- `CMakeLists.txt`: static library, CLI, and CTest configuration.
