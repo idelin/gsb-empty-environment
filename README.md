@@ -1,0 +1,7 @@
+有线宽带接入网关（CMTS/CM）数据面协议栈在实施 DOCSIS 3.1 Baseline Privacy Plus（BPI+，CM-SP-SECv3.1 PKMv2）链路层加密保护时，需防范攻击者注入降级加密套件、在双代流量加密密钥（TEK）切换窗口内重放已失效旧代数据帧、利用残块填充差异窃取密文或将上行 PKMv2 控制报文反射回下行伪造密钥下发。请用 C++17 为该协议栈实现可嵌入的 DOCSIS BPI+ 密钥状态机与数据帧加解密静态库（通过 CMake 管理构建）。
+
+二进制协议帧与自实现密码学原语：1）严格编解码大端 PKMv2 控制报文（`Code`、`Identifier` 及嵌套 TLV：`SAID` 14 位安全关联标识、`Cryptographic-Suite` 3 字节套件码、`TEK-Parameters` 内含 2 位 `EKS` 密钥序号、32 位 `TEK-Lifetime`、RFC 3394 封装的 `TEK` 与 16 字节 `CBC-IV`、以及 16 字节 `CMAC-Digest`）；2）精确编解码 DOCSIS 数据帧的 BPI 扩展头（`EHDR`：`Toggle`/加密使能位、2 位 `KEY_SEQ`、14 位 `SAID` 与 32 位单调包序号 `PN`）；3）在库内独立实现标准 AES-128（ECB/CBC/CFB-128）、AES-128-CMAC 与 RFC 3394 AES Key Wrap 解封装，不引入外部密码学库；由授权密钥 `AK` 派生 `KEK` 及独立上下行认证密钥 `CMAC_KEY_U`/`CMAC_KEY_D`，确保控制帧方向隔离。
+
+跨状态安全不变量与防攻击阻断：1）套件防降级与方向绑定认证：安全策略仅允许 `AES-128` 套件（拒收 DES-56 或空加密套件）；`PKMv2` 控制帧的 `CMAC-Digest` 必须使用对应方向的 `CMAC_KEY_U` 或 `CMAC_KEY_D` 覆盖完整控制报文头及前置 TLV，拦截跨方向反射与篡改；2）双代 `TEK`（Older / Newer）模 4 生命周期状态机：每个 `SAID` 最多并发持有两代活跃 `TEK`，新下发密钥须满足 `Newer.EKS == (Older.EKS + 1) mod 4` 且具备正生存期；切换期内接收端按帧头 `KEY_SEQ` 选取匹配代次解密，一旦旧代生存期届满或显式轮换淘汰，必须即时零化旧 `TEK` 内存并拒绝任何引用已淘汰 `KEY_SEQ` 的帧；3）DOCSIS 残块加密与 `PN` 滑动窗口抗重放：数据载荷使用 AES-128-CBC 加密，当载荷长度非 16 字节整数倍或小于 16 字节时，严格按 DOCSIS 规范对尾部残块执行 CFB-128 加密（使用前一密文块或初始 `IV` 经 AES-128 加密生成密钥流异或，绝不追加填充字节改变帧长）；按 `(SAID, KEY_SEQ)` 维护 32 位 `PN` 抗重放滑动窗口，拦截重复/回退 `PN`，并在 `PN` 达到 `0xFFFFFFFF` 前强制拒发直至新代 `TEK` 就绪。
+
+实现限定为纯 C++17 标准库，无第三方依赖，须在 macOS 下启用 `-Wall -Wextra` 零告警完成编译；附带独立单元测试，覆盖 RFC 3394 密钥解封装、双代 `TEK` 平滑轮换与过期零化、整块/残块/短帧 CFB-128 加解密还原、弱套件降级拒止、上下行 `CMAC` 反射拦截及 `PN` 重放与耗尽阻断。
