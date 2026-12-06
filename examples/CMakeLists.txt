@@ -1,0 +1,5 @@
+add_executable(cbfs-embed-example embed_example.cpp)
+target_link_libraries(cbfs-embed-example PRIVATE cbfs_audit)
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(cbfs-embed-example PRIVATE -Wall -Wextra -Wpedantic -Wshadow)
+endif()
