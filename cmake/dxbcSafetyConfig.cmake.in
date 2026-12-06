@@ -1,0 +1,5 @@
+@PACKAGE_INIT@
+
+include("${CMAKE_CURRENT_LIST_DIR}/dxbcSafetyTargets.cmake")
+
+check_required_components(dxbc_safety)
