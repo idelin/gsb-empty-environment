@@ -1,0 +1,7 @@
+轨道交通自动售检票终端安全模块在对接符合 Calypso Rev 3.2（EN 1545）标准的非接触便携卡（Portable Object, PO）与安全存取模块（SAM）时，需完整裁决双向安全会话握手、密钥角色隔离与防撕裂确认（Ratification）状态，防止攻击者利用扣费后瞬间拔卡重放未确认交易、混用 `KIF`/`KVC` 密钥角色越权充值或篡改会话内指令序列伪造余额。请为该 C++17 终端宿主交付可嵌入的 Calypso SAM 双向安全会话认证库。
+
+二进制 APDU 帧与密码学派生：1）严格编解码核心会话命令与响应帧——`OpenSecureSession`（携带 8 字节 `Challenge_SAM`、目标文件短标识 `SFI` 及记录号，响应含 `Challenge_PO`、8 字节卡序列号 `SerialNumber`、`KIF`、`KVC`、`Ratified` 上次会话确认标志与读取记录）、会话内变更指令（`UpdateRecord`/`AppendRecord`/`Increase`/`Decrease`）以及 `CloseSecureSession`（下发 `SessionMAC_SAM` 并回传 `SessionMAC_PO`）；2）在库内自行实现标准 AES-128 与 AES-128-CMAC，不依赖任何第三方密码学库：先按 `SerialNumber` 从主密钥派生卡级静态密钥 `K_card`，再结合 `Challenge_SAM || Challenge_PO` 与 `(KIF, KVC)` 派生单次会话密钥 `K_session`，并按指令顺序持续更新会话认证摘要（`DigestInit` → `DigestUpdate` → `DigestClose`）。
+
+跨状态耦合不变量与防攻击阻断：1）`KIF`/`KVC` 密钥角色隔离与防降级：按 `KIF` 严格区分发卡、充值（Load）与扣费（Debit）权限域，拦截持扣费密钥在会话中执行 `Increase` 充值或修改受保护发行记录的越权操作，并拒绝已停用的旧版 `KVC` 降级认证；2）`Ratification` 未确认会话防撕裂：当 `OpenSecureSession` 返回 `Ratified=0` 时，必须识别上次写操作处于撕裂待确认态，强制阻断直接开启新一轮特权变更，仅允许按策略执行显式防撕裂核验或安全中止，杜绝拔卡重放双花；3）全转录双向 MAC 与原子提交：会话摘要必须严格覆盖 `OpenSecureSession` 响应及后续全部变更指令与应答的精确顺序字节，一旦出现指令注入、顺序错乱、`SessionMAC_SAM` 或 `SessionMAC_PO` 任一端校验失败或触发 `AbortSession`，须原子回滚全部暂存变更且不推进卡片持久化状态；同时检验 `Increase`/`Decrease` 的 24 位无符号计数不发生上下溢回绕，且单次会话 `Challenge_SAM`/`Challenge_PO` 不可跨会话复用。
+
+全库仅依赖 C++17 标准库，无第三方依赖，在 macOS 环境下开启 `-Wall -Wextra` 零警告通过编译；随库提供自包含单元测试，覆盖完整双向安全会话认证与原子提交、`KIF`/`KVC` 越权充值与降级拦截、`Ratified=0` 防撕裂阻断、指令篡改导致 `SessionMAC` 失配回滚及 24 位计数溢出拒绝。
