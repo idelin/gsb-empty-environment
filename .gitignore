@@ -1,0 +1,8 @@
+build/
+build-*/
+*.o
+*.obj
+*.a
+*.lib
+booke_mmu_tests
+*.dSYM/
