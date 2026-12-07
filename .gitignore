@@ -1,0 +1,14 @@
+# Build directories
+/build/
+/build-*/
+
+# Generated sample artifacts are checked in under samples/, but local
+# regenerations outside that tree are ignored.
+*.o
+*.a
+*.dylib
+*.so
+
+# Editor / OS
+.DS_Store
+compile_commands.json
