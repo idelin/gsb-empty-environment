@@ -1,0 +1,24 @@
+clean_min.bin|CLEAN|
+clean_full.bin|CLEAN|
+jump_valid.bin|CLEAN|
+be_clean.bin|CLEAN|
+nonstrip_debug.bin|CLEAN|
+bad_magic.bin|BAD_MAGIC|
+bad_flags.bin|BAD_FLAGS|
+uleb_noncanonical.bin|ULEB_NONCANONICAL|
+uleb_overflow.bin|ULEB_OVERFLOW|
+uleb_toolong.bin|ULEB_TOO_LONG|
+length_product.bin|LENGTH_PRODUCT_OVERFLOW|
+depth_bomb.bin|PROTO_DEPTH_LIMIT|--max-depth 4
+stack_residual.bin|PROTO_STACK_RESIDUAL|
+register_oob.bin|REGISTER_OUT_OF_RANGE|
+upvalue_oob.bin|UPVALUE_OUT_OF_RANGE|
+const_knum_oob.bin|CONST_INDEX_OUT_OF_RANGE|
+const_kgc_oob.bin|CONST_INDEX_OUT_OF_RANGE|
+bad_opcode.bin|BAD_OPCODE|
+jump_oob.bin|JUMP_OUT_OF_RANGE|
+jump_forl_oob.bin|JUMP_OUT_OF_RANGE|
+jump_iterl_oob.bin|JUMP_OUT_OF_RANGE|
+jump_invalid_target.bin|JUMP_TARGET_INVALID|
+be_jump_oob.bin|JUMP_OUT_OF_RANGE|
+trailing_data.bin|TRAILING_DATA|

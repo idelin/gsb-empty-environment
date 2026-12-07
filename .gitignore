@@ -1,0 +1,6 @@
+/build/
+/build-asan/
+/build-verify/
+*.o
+*.a
+*.dSYM/
