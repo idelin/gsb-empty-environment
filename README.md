@@ -1,1 +1,108 @@
-客户端静默升级安全网关在放行第三方更新包前，需要嵌入一套纯 C++17 标准库实现的 Mozilla MAR（MAR1）二进制归档静态漏洞检测库。模块按大端序解析 8 字节头部（魔数 "MAR1" 与索引偏移 index_offset）、64 位声明文件总长 file_size、签名块区（签名数量与各签名的算法标识、长度及原始签名载荷）、附加产品信息节区（节长度、节类型与 TLV 产品版本元数据）以及尾部索引块（索引长度与变长 MARItem 条目，含数据偏移、长度、权限标志与 NUL 结尾路径）；签名验证通过调用方注入的密码学验签回调对覆盖头部、数据区、附加节与索引块（剔除签名载荷自身）的规范字节流执行。针对恶意归档构造，引擎须精准检出：声明 file_size 与实际字节流长度不符、index_offset 或任意 MARItem 区间发生 64 位偏移加长度回绕或越界、两个文件数据区间彼此重叠或与头部/签名块/附加节/索引块重叠、签名数量为零或算法标识降级为未授权算法、附加节长度下溢引发解析错位，以及条目路径含绝对路径、目录穿越（..）、内嵌 NUL 截断走私或规范化后重名覆盖。返回结构化检测报告并附带单元测试，覆盖区间重叠、签名覆盖篡改与路径穿越拦截。
+# MAR1 Static Vulnerability Detector
+
+A dependency-free C++17 library for parsing and statically auditing Mozilla
+MAR (`MAR1`) update archives. It is intended to be embedded in a silent upgrade
+gateway before a third-party update package is released to the updater.
+
+The library only uses the C++17 standard library. Cryptographic verification is
+performed by a caller-injected callback, so the gateway can use its existing
+RSA/ECDSA, certificate, key-store, or HSM integration without adding a crypto
+dependency to this module.
+
+## Parsed layout
+
+All multi-byte integers are big-endian.
+
+| Region | Fields |
+| --- | --- |
+| Fixed header | `MAR1` magic, `index_offset:u32`, `file_size:u64` |
+| Signature block | `signature_count:u32`; per signature: `algorithm_id:u32`, `length:u32`, raw signature payload |
+| Additional sections | `section_count:u32`; per section: `block_size:u32`, `block_type:u32`, payload |
+| Product metadata | TLV records with big-endian `tag/length/value`; tag `1` is channel and tag `2` is product version. Legacy NUL-separated MAR product strings are also accepted. |
+| Content | File bytes addressed by MARItem intervals |
+| Tail index | `index_length:u32`; repeated MARItem records: `offset:u32`, `length:u32`, `flags:u32`, NUL-terminated path |
+
+The signed canonical byte stream is the parsed archive with every raw signature
+payload removed while retaining the header, signature count/algorithm/length
+framing, additional sections, content region, and index block.
+
+## Detected conditions
+
+- Declared `file_size` differs from the actual input length.
+- `index_offset`, index length, or MARItem `offset + length` overflows uint64
+  or points outside the input.
+- File data intervals overlap each other.
+- File data intervals overlap the header, signature block, additional
+  sections, or index block.
+- Signature count is zero.
+- A signature algorithm ID is outside the gateway allow-list.
+- The injected verifier is missing, throws, or rejects the canonical stream.
+- An additional section `block_size` is smaller than its 8-byte header and would
+  underflow payload-length subtraction or shift parsing.
+- A path is empty, absolute (POSIX or Windows drive/root), contains a `..`
+  component, contains an embedded NUL used for truncation smuggling, or
+  normalizes to the same target as another entry.
+- Truncated headers, paths without NUL terminators, truncated index/section/
+  signature regions, and unexpected bytes after the tail index are reported.
+
+Each finding contains a stable code, severity, human-readable message, byte
+offset/length, involved path, related path/range, and optional details.
+`DetectionReport::toJson()` provides a machine-readable report.
+
+## API example
+
+```cpp
+#include "mar_detector/mar_detector.hpp"
+
+using namespace mar_detector;
+
+DetectionOptions options;
+options.allowed_algorithm_ids = {kAlgorithmIdRsaPkcs1Sha256};
+options.signature_verifier =
+    [](const MarSignature& signature,
+       const std::vector<std::uint8_t>& canonical_stream) -> bool {
+  return gateway_crypto_verify(
+      signature.algorithm_id,
+      signature.signature.data(), signature.signature.size(),
+      canonical_stream.data(), canonical_stream.size());
+};
+
+const DetectionReport report = detectMar(archive_bytes, options);
+if (report.hasCriticalFinding()) {
+  // Reject and persist report.toJson().
+}
+```
+
+For structural scanning without a crypto callback, set
+`options.verify_signatures = false`. The command-line tool uses this mode and
+emits JSON.
+
+## Build and test
+
+```sh
+cmake -S . -B build
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+
+./build/mar_detector_tests
+./build/mar_detect_cli /path/to/update.mar
+```
+
+The unit tests construct MAR archives in memory and use a deterministic
+integrity-tag callback as a crypto-verifier test double. They specifically cover:
+
+- Two file data intervals overlapping, plus item overlap with every structural
+  region.
+- A covered content byte being tampered and causing callback verification to
+  fail; signature payload mutation does not change the canonical stream.
+- Absolute paths, `..` traversal with `/` and `\`, embedded-NUL smuggling, and
+  normalized duplicate paths.
+- Declared-size mismatch, index/item bounds and overflow checks, additional
+  section length underflow, zero signatures, and unauthorized algorithm IDs.
+
+## Layout
+
+- `include/mar_detector/mar_detector.hpp` — public C++17 API and report models.
+- `src/mar_detector.cpp` — big-endian parser, checks, canonical stream, and JSON.
+- `tests/test_mar_detector.cpp` — dependency-free unit tests and CTest entry.
+- `tools/mar_detect_cli.cpp` — JSON structural scanner CLI.
