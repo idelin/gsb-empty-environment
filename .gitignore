@@ -1,0 +1,7 @@
+build/
+build-*/
+*.o
+*.a
+*.dylib
+*.so
+.DS_Store
