@@ -1,0 +1,5 @@
+/build/
+/.cmake/
+*.o
+*.a
+compile_commands.json
