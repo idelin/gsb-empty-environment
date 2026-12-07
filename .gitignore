@@ -1,0 +1,15 @@
+# CMake / 构建产物
+build/
+build-*/
+cmake-build-*/
+*.o
+*.obj
+*.a
+*.so
+*.dylib
+*.exe
+
+# 编辑器/系统
+.DS_Store
+*.swp
+*.tmp
