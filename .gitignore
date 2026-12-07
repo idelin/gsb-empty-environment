@@ -1,0 +1,18 @@
+# CMake / build trees
+/build/
+/build-*/
+cmake-build-*/
+
+# Compiled artifacts
+*.o
+*.a
+*.so
+*.dylib
+nfcsec_tests
+nfcsec_demo
+
+# IDE / editor
+.idea/
+.vscode/
+*.swp
+.DS_Store
