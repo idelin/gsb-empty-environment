@@ -1,0 +1,8 @@
+/build/
+/build-*/
+/build-make/
+*.o
+*.obj
+*.a
+*.dSYM/
+.DS_Store
