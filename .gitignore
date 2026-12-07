@@ -1,0 +1,22 @@
+# CMake and local build directories
+/build/
+/build-*/
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+CTestTestfile.cmake
+compile_commands.json
+
+# Build artifacts
+*.o
+*.a
+*.dylib
+*.so
+*.exe
+rfid_auth_tests
+rfid_auth_demo
+
+# Editor/OS files
+.DS_Store
+.idea/
+.vscode/
