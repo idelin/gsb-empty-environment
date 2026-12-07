@@ -1,0 +1,21 @@
+# CMake / build artifacts
+/build/
+/cmake-build-*/
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+CTestTestfile.cmake
+Testing/
+*.o
+*.a
+*.dylib
+*.so
+*.exe
+arc_mpu_tests
+arc_mpu_example
+
+# Editor / OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
