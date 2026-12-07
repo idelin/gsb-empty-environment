@@ -1,0 +1,8 @@
+/build/
+/build-make/
+/cmake-build-*/
+*.o
+*.obj
+devapc_tests
+devapc_demo
+compile_commands.json
