@@ -1,0 +1,7 @@
+/build/
+*.o
+*.a
+*.obj
+*.lib
+compile_commands.json
+.DS_Store
