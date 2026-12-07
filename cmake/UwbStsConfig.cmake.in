@@ -1,0 +1,8 @@
+@PACKAGE_INIT@
+
+include("${CMAKE_CURRENT_LIST_DIR}/UwbStsTargets.cmake")
+
+# Provide the short namespaced alias used by downstream consumers.
+if(NOT TARGET uwb::sts)
+    add_library(uwb::sts ALIAS uwb::uwb_sts)
+endif()
