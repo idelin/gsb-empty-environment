@@ -1,0 +1,9 @@
+# Build artifacts
+build/
+build-*/
+cmake-build/
+cmake-out/
+*.o
+*.a
+sscp_tests
+*.dSYM/
