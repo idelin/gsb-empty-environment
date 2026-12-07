@@ -1,0 +1,13 @@
+# Build directories
+/build/
+/build-*/
+
+# Temporary scratch/probe artifacts
+/build-check/
+/scratch/
+
+# Editor/OS files
+.DS_Store
+*.o
+*.a
+*.dSYM/

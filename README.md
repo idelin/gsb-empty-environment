@@ -1,1 +1,72 @@
-移动端与服务端嵌入式存储取证及恶意库文件扫描宿主需要零外部依赖的 C++17 静态检测库，在交由数据库引擎打开前拦截畸形 SQLite 3 二进制文件触发的越界访问、无限递归与栈溢出漏洞。库解析 100 字节文件头（魔数 "SQLite format 3\0"、页大小 512 至 65536 且编码值 1 表示 65536、保留字节数与 usable_size、总页数及 freelist 首页与计数），并按页类型（0x02/0x05/0x0A/0x0D）解析 8 或 12 字节页头、单元指针数组与 1 至 9 字节 SQLite 变长整数（第 9 字节使用全部 8 位）。检测器按表/索引 B-Tree 拓扑静态遍历：捕获内部页子指针成环、空闲页主干/叶链成环及溢出页链成环；发现跨页共享同一子页或溢出页的别名注入；校验单页内页头、单元指针区、单元体与空闲块（freeblock）链表字节区间严禁重叠、乱序或越过 usable_size（含 cell_content_area=0 表示 65536 的边界）；并按规范局部/溢出载荷切分公式核对变长载荷声明长度与溢出页链长度一致性，阻断截断与整数溢出。交付库代码与覆盖上述畸形页及合法库的单元测试。
+# SQLite Static Guard
+
+Zero-dependency C++17 static detector for malformed SQLite 3 images. The library parses
+and validates a database before a database engine opens it. All traversal is iterative,
+all offsets are bounds-checked, and no recursive B-tree/chain walk is used.
+
+## Build and Test
+
+```sh
+cmake -S . -B build
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+./build/sqlite_guard_scan path/to/database.db
+```
+
+The CMake target `sqlite_guard` is a static library with a public header at
+`include/sqlite_guard/sqlite_guard.hpp`. The test executable uses only the standard
+library and the guard itself.
+
+## API
+
+```cpp
+#include "sqlite_guard/sqlite_guard.hpp"
+
+const sqlite_guard::Report report = sqlite_guard::scan_file("sample.db");
+if (!report.safe) {
+    for (const sqlite_guard::Issue& issue : report.issues) {
+        // issue.code, issue.code_name, issue.page, issue.offset, issue.message
+    }
+}
+```
+
+`sqlite_guard::scan(const std::vector<std::uint8_t>&)` and
+`sqlite_guard::scan(const std::uint8_t*, std::size_t)` accept an in-memory image.
+`sqlite_guard::read_varint` exposes the SQLite 1–9 byte big-endian variable integer
+decoder, and `sqlite_guard::payload_split` exposes the canonical local/overflow split.
+
+## Coverage
+
+- 100-byte SQLite header: magic, encoded page size (`1` means 65536), power-of-two
+  page sizes from 512 through 32768 plus 65536, reserved bytes, usable size, declared
+  page count, freelist trunk/count, schema and encoding fields.
+- B-tree page types `0x02`, `0x05`, `0x0A`, and `0x0D`; 8/12-byte headers; cell
+  pointer arrays; SQLite varints including the 9-byte form whose final byte uses all
+  eight bits.
+- Page 1 `sqlite_master` record decoding and automatic table/index root discovery.
+- Iterative table/index B-tree traversal with child-pointer cycle detection, parent
+  and child type-family checks, root checks, and reachability checks.
+- Freelist trunk chains, trunk cycles, leaf-page arrays, count consistency, and
+  duplicate free-page references.
+- Overflow-page chains with cycle detection, invalid pages, shared chain pages, and
+  exact chain-page count checks against declared payload length.
+- Child-page and overflow-page alias injection across pages.
+- Per-page interval checks for the file header on page 1, B-tree header, cell pointer
+  array, cell bodies, and freeblock chains: overlap, ordering, duplicate pointers,
+  truncation, and crossing `usable_size`.
+- `cell_content_area == 0` decoded as 65536, including the 65536-byte page boundary.
+- Canonical payload split formulas for table leaf and index leaf/interior cells,
+  including the `(U - 12) * 32 / 255 - 23` minimum-local term, index
+  `(U - 12) * 64 / 255 - 23` threshold, modulo split, overflow capacity `U - 4`,
+  checked length arithmetic, and truncation/overflow rejection.
+
+The unit suite constructs legal table/index databases, reserved-byte and 65536-byte
+boundary images, canonical table/index overflow chains, and targeted mutations for
+every requested cycle, alias, interval, varint, chain-length, and header failure.
+
+## Security Notes
+
+The detector never executes SQLite SQL or allocates based on an untrusted declared
+page count. It uses the supplied byte buffer only and keeps chain/graph state in
+bounded page-index sets. The test suite also runs cleanly under
+AddressSanitizer and UndefinedBehaviorSanitizer.
