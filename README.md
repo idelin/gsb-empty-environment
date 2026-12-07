@@ -1,0 +1,1 @@
+工业无线接入控制器认证层准备接入一套纯 C++17 标准库实现的 RFC 4746 EAP-PAX 状态机组件，用于在受限链路上完成四步口令认证与密钥确认。实现需自包含 HMAC-SHA256 与 AES-128-CBC，严格解析 PAX_STD-1 至 PAX_STD-4 帧头（Op、Flags、MAC ID、DH Group ID、Public Key ID）及载荷字段，按规范推导 CK、ICK 与 MAK，逐帧校验 A、B、CID、MAC_CK 及覆盖完整帧的 ICV；当 Flags 中 CE 位置位时，以会话派生密钥解密并验证 ADE 扩展数据块。状态机须拦截密码套件参数降级、跨会话反射重放、ICV 截断、未声明加密却注入密文 ADE 以及非法阶段跃迁。附带单元测试覆盖标准握手、加密 ADE 校验与异常阻断。
