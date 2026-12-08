@@ -1,0 +1,10 @@
+/.build/
+/build/
+*.o
+*.obj
+*.a
+*.lib
+*.dylib
+*.so
+*.dSYM/
+sim-pack.js
