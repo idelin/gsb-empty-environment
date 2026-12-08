@@ -1,0 +1,2 @@
+add_executable(gsb_example_basic basic.cpp)
+gsb_configure_target(gsb_example_basic)
