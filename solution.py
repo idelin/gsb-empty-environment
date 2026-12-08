@@ -1,0 +1,14 @@
+"""Convenience import path for evaluators expecting ``solution.py``."""
+
+from grpo import *  # noqa: F401,F403
+from grpo import (  # noqa: F401
+    GRPOConfig,
+    GRPOResult,
+    GRPOShard,
+    CrossReplicaGRPO,
+    CrossReplicaGRPOLoss,
+    VocabChunk,
+    chunked_token_log_probs,
+    cross_replica_grpo_loss,
+    compute_group_advantages,
+)
