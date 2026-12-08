@@ -1,0 +1,15 @@
+# CMake / build directories
+/build/
+/build-*/
+/cmake-build-*/
+compile_commands.json
+
+# Editor / OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# Scratch files produced during local experiments (inside build dirs anyway)
+build-release/*.cpp
+build-release/*.s

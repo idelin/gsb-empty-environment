@@ -1,0 +1,48 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": { "major": 3, "minor": 20, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "release",
+      "displayName": "Release (optimized, native arch)",
+      "binaryDir": "${sourceDir}/build-release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CBI_BUILD_TESTS": "ON",
+        "CBI_BUILD_BENCH": "ON",
+        "CBI_BUILD_EXAMPLES": "ON",
+        "CBI_NATIVE_ARCH": "ON"
+      }
+    },
+    {
+      "name": "sanitize",
+      "displayName": "ASan + UBSan",
+      "binaryDir": "${sourceDir}/build-san",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CBI_SANITIZE": "ON",
+        "CBI_NATIVE_ARCH": "OFF",
+        "CBI_BUILD_TESTS": "ON",
+        "CBI_BUILD_BENCH": "ON"
+      }
+    }
+  ],
+  "buildPresets": [
+    { "name": "release", "configurePreset": "release", "parallel": true },
+    { "name": "sanitize", "configurePreset": "sanitize", "parallel": true }
+  ],
+  "testPresets": [
+    {
+      "name": "release",
+      "configurePreset": "release",
+      "output": { "outputOnFailure": true },
+      "execution": { "timeout": 600 }
+    },
+    {
+      "name": "sanitize",
+      "configurePreset": "sanitize",
+      "output": { "outputOnFailure": true },
+      "execution": { "timeout": 600 }
+    }
+  ]
+}
