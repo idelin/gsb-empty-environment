@@ -1,0 +1,7 @@
+/build/
+/build-*/
+/scratch/
+*.o
+*.obj
+compile_commands.json
+gsb_test_file_*.bin
