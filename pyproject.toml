@@ -2,3 +2,18 @@
 name = "w09-2408e67cf9"
 version = "0.1.0"
 requires-python = ">=3.10"
+description = "Deterministic sparse mixture-of-experts routing and dispatch for CPU PyTorch"
+readme = "README.md"
+
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["sparse_moe*"]
+
+[tool.setuptools]
+py-modules = ["moe_routing", "sparse_moe_routing", "sparse_routing", "sparse_router"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
