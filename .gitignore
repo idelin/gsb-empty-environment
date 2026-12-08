@@ -1,0 +1,12 @@
+# CMake build trees
+/build/
+/build-verify/
+
+# Local scratch / editor artifacts
+*.o
+*.obj
+compile_commands.json
+.DS_Store
+
+# Generated local fixtures (the Node oracle writes under TMPDIR by default)
+/fixtures/generated/
