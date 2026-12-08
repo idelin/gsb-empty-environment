@@ -2,7 +2,19 @@
   "name": "w09-0a682b1d54",
   "private": true,
   "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./index": "./index.ts",
+    "./machine": "./src/machine.ts",
+    "./state-machine": "./src/state-machine.ts",
+    "./validator": "./src/validator.ts",
+    "./schema": "./src/schema-compiler.ts",
+    "./types": "./src/types.ts"
+  },
   "scripts": {
-    "test": "node --experimental-strip-types --test"
+    "test": "node --experimental-strip-types --test test/*.test.ts",
+    "test:all": "node --experimental-strip-types --test"
   }
 }
