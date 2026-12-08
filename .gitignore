@@ -1,0 +1,22 @@
+# Build directories
+/build/
+/build-*/
+
+# CMake / IDE artifacts
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+compile_commands.json
+*.o
+*.a
+*.so
+*.dylib
+
+# Test/bench binaries if emitted in-tree
+/tr_*
+
+# OS / editor
+.DS_Store
+*.swp
+.vscode/
+.idea/
