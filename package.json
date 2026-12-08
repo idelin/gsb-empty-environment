@@ -2,7 +2,34 @@
   "name": "w09-e194d64958",
   "private": true,
   "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./index": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./parser": {
+      "types": "./dist/streaming-config-parser.d.ts",
+      "default": "./dist/streaming-config-parser.js"
+    },
+    "./streaming-parser": {
+      "types": "./dist/streaming-parser.d.ts",
+      "default": "./dist/streaming-parser.js"
+    },
+    "./streaming-config-parser": {
+      "types": "./dist/streaming-config-parser.d.ts",
+      "default": "./dist/streaming-config-parser.js"
+    },
+    "./src/*": "./src/*"
+  },
   "scripts": {
-    "test": "node --experimental-strip-types --test"
+    "test": "node --experimental-strip-types --test",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc src/streaming-config-parser.ts --outDir dist --declaration --target ES2022 --module NodeNext --moduleResolution NodeNext --strict --skipLibCheck"
   }
 }
