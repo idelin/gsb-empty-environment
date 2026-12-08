@@ -1,0 +1,10 @@
+build/
+build-*/
+cmake-build-*/
+*.o
+*.obj
+*.a
+*.dSYM/
+gsb_bench_results.json
+.log
+.DS_Store
