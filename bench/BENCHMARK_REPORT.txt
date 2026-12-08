@@ -1,0 +1,18 @@
+spgemm benchmark v1.0.0 | hardware threads=10 | mode=full (10M-nnz gate)
+shape A=1000000x2000000 nnz~12000000, B=2000000x120000 nnz~12000000, beta=1.30
+generated A nnz=11720202 empty_rows=700000 max_degree=362743 top10=2833072 (1.63s)
+generated B nnz=11098663 empty_rows=1400000 max_degree=76242 top10=760013
+naive triple: products=64616108 nnz=41945277 time=5604.879 ms
+naive map-triple: products=64616108 nnz=41945277 time=16674 ms -> speedup=25.7x vs optimized min 648.5 ms (match=yes)
+CSC path: nnz=41945277 ok=1 min=994.791 ms vs CSR min=648.477 ms
+------------------------------------------------------------
+optimized CSR: candidates=42550823 out_nnz=41945277 zeros_removed=605546 nan=0
+timing: optimized min=648.477 ms avg=866.512 ms (symbolic=159.681 numeric=466.324)
+naive sort-triple: 5604.879 ms -> sort speedup = 8.64x
+naive map-triple: 16674 ms -> gated speedup = 25.71x (gate >= 18.0x)
+memory: aux_peak=23200000 bytes, output=507343328 bytes, ratio=0.0457 (gate <= 0.15)
+audit: alloc_calls=36 dealloc_calls=33 peak_live=537809880 bytes; engine expected allocs=36 threads=8; index reallocations=0 (gate 0 growth)
+accuracy: max_relative_error=0.000e+00 (gate <= 1e-12), topo_mismatch=0 value_mismatch=0
+gates: accuracy=PASS zero_realloc=PASS aux_15pct=PASS speedup=PASS csc=PASS => ALL PASS
+SPGEMM_BENCH_JSON {"mode":"full","rows_a":1000000,"cols_a":2000000,"cols_b":120000,"nnz_a":11720202,"nnz_b":11098663,"product_visits":64616108,"symbolic_candidates":42550823,"output_nnz":41945277,"zeros_removed":605546,"nan_outputs":0,"naive_ms":5604.88,"naive_map_ms":16674.3,"map_speedup":25.7131,"sort_speedup":8.64315,"opt_min_ms":648.477,"opt_avg_ms":866.512,"speedup":25.7131,"speedup_gate":18,"aux_bytes_peak":23200000,"output_bytes":507343328,"aux_ratio":0.0457284,"heap_alloc_calls":36,"heap_dealloc_calls":33,"heap_peak_live_bytes":537809880,"index_reallocations":0,"engine_buffer_allocations":36,"thread_count":8,"max_relative_error":0,"csc_ok":true,"csc_min_ms":994.791,"gates":{"accuracy_1e12":true,"zero_realloc":true,"aux_15pct":true,"speedup_18x":true},"passed":true}
+EXIT=0
