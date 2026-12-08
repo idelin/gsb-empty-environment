@@ -1,0 +1,12 @@
+; Neural-symbolic planning rule fragment
+(define (move agent target)
+  (pair (agent . target)
+        (when (clear? target)
+              (perform "move/\x41\x42"))))
+
+#| Block comments may nest:
+   (parentheses "strings" ; semicolons are inert
+   #| inner block |#
+   all delimiters stay ignored until this closer |#
+
+(rule "utf8-中-€" . #t)
