@@ -2,3 +2,7 @@
 name = "w09-6cf8bf41ca"
 version = "0.1.0"
 requires-python = ">=3.10"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
