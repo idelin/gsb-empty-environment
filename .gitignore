@@ -1,0 +1,10 @@
+build/
+*.o
+*.a
+*.so
+*.dylib
+*.exe
+*.log
+*.out
+*.tmp
+.DS_Store
