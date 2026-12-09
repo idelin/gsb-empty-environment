@@ -1,4 +1,24 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
 [project]
-name = "w10-6fa0d3b4cb"
+name = "nested-rng-checkpoint"
 version = "0.1.0"
+description = "Deterministic nested activation checkpointing and RNG coordination for CPU PyTorch"
+readme = "README.md"
 requires-python = ">=3.10"
+dependencies = [
+    "torch>=2.0",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=7.0"]
+
+[tool.setuptools]
+packages = ["nested_rng_checkpoint"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+addopts = "-ra"
