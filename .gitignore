@@ -1,0 +1,24 @@
+# Build directories
+/build/
+/build-cmake/
+/build-asan/
+
+# Local prototypes and temporary artifacts
+/.tmp/
+/.prototype/
+
+# CMake and compiler leftovers
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+compile_commands.json
+*.o
+*.obj
+*.a
+*.so
+*.dylib
+*.exe
+gmon.out
+
+# Sanitizer logs
+*.sanitizer.log
