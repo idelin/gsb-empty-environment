@@ -1,0 +1,11 @@
+build/
+build-*/
+*.o
+*.obj
+*.log
+cli-*.txt
+cli-*.json
+bench-*.out
+bench-*.err
+*.dSYM/
+.DS_Store
