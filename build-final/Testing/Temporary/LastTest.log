@@ -1,0 +1,19 @@
+Start testing: Dec 10 01:31 CST
+----------------------------------------------------------
+1/1 Testing: weighted_segmentation_tests
+1/1 Test: weighted_segmentation_tests
+Command: "/Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5kcrK1p5/workspace/build-final/wsb_tests"
+Directory: /Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5kcrK1p5/workspace/build-final
+"weighted_segmentation_tests" start time: Dec 10 01:31 CST
+Output:
+----------------------------------------------------------
+TESTS checks=21412 failures=0
+<end of output>
+Test time =   0.43 sec
+----------------------------------------------------------
+Test Passed.
+"weighted_segmentation_tests" end time: Dec 10 01:31 CST
+"weighted_segmentation_tests" time elapsed: 00:00:00
+----------------------------------------------------------
+
+End testing: Dec 10 01:31 CST
