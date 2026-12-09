@@ -1,4 +1,17 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "w10b2-07994a3c65"
 version = "0.1.0"
 requires-python = ">=3.10"
+dependencies = ["numpy>=1.23"]
+description = "Exact batch cosine and generalized Mahalanobis top-k retrieval"
+
+[tool.setuptools]
+packages = ["multimodal_recall", "w10b2_07994a3c65"]
+py-modules = ["recall", "solution", "exact_recall", "cosine", "mahalanobis"]
+
+[tool.setuptools.package-data]
+multimodal_recall = ["_native.c", "_native.dylib"]
