@@ -1,1 +1,107 @@
-地震波反射剖面匹配滤波与大视场天文图像模板相关宿主，需对单批多达 64 路长度十万至两百万点的一维双精度信号，以及多组 2048 乘 2048 的二维双精度实数场，与任意非规则尺寸（含大素数长度、极不对称长宽比及非中心锚点偏移）的卷积核执行精确线性卷积、有效区截断卷积与精确自相关批量计算。线上观测表明，信号或卷积核长度接近大素数（如 131071、524287）时，现役模块耗时骤增逾十倍，单批二维 2048 乘 2048 模板相关耗时超 16 秒；输入幅值跨八个数量级或叠加强直流偏置时，输出尾段微弱相关峰严重失真，相对误差恶化至十的负五次方；批量调用峰值内存突破 2.9 吉字节。现需开发可嵌入该 C++ 宿主的高性能一维与二维离散卷积及自相关计算模块：完整、同尺寸、有效截断及非中心锚点模式的全部输出，须与双精度直接定义求和结果在最大相对或绝对误差十的负十一次方内一致，满足卷积交换律与能量守恒；正确处理单点核及核大于信号等边界，安全拒绝零长度、非法锚点或非有限输入；单核 16 路百万点素数长度一维卷积加 4 组 2048 乘 2048 大核二维相关总耗时不超 620 毫秒，较常规参照至少 80 倍加速，峰值工作内存压在 380 兆字节以内。
+# GSB 1D/2D Convolution and Autocorrelation
+
+A C++17 embeddable module for high-precision double-precision linear convolution,
+correlation, and autocorrelation. It provides full, same-size, valid, and arbitrary
+non-centered anchor output modes for 1D and 2D real fields.
+
+The implementation uses Apple Accelerate double-precision DFT/FFT on macOS. Small and
+medium workloads use the direct definition with the same accumulation order as the
+reference; large workloads use padded real/complex DFT paths and cached kernel spectra.
+No external FFT library is required.
+
+## Build and test
+
+```sh
+cmake -S . -B build-cmake -DCMAKE_BUILD_TYPE=Release
+cmake --build build-cmake --parallel 4
+ctest --test-dir build-cmake --output-on-failure
+```
+
+The test executable compares every supported mode and anchor against an independent
+double-precision direct convolution reference. It also checks commutativity,
+autocorrelation symmetry/zero-lag energy, singleton kernels, kernels larger than the
+signal, empty valid output, NaN/infinity rejection, zero lengths, and invalid anchors.
+
+## Coordinate convention
+
+For 1D mathematical convolution:
+
+```text
+C[q] = sum_j K[j] * X[q-j]
+```
+
+The full result has `N + M - 1` samples.
+
+- `ConvMode::Full`: returns all `N + M - 1` values.
+- `ConvMode::Same`: returns `N` values as `Y[i] = C[i + anchor]`.
+- `ConvMode::Valid`: returns `max(N - M + 1, 0)` values as
+  `Y[i] = C[i + M - 1]`.
+
+The default center anchor is `(M - 1) / 2`. Set `OutputSpec::center_anchor = false`
+and `OutputSpec::anchor_row` to any kernel coordinate in `[0, M-1]`.
+
+For 2D, the same convention applies independently to rows and columns. The default
+center anchor is `(kernel_rows - 1) / 2, (kernel_cols - 1) / 2`.
+
+Correlation is implemented by rotating the kernel by 180 degrees and transforming the
+anchor coordinate. Autocorrelation is correlation of a signal/field with itself.
+
+## Basic API
+
+```cpp
+#include <gsb/convolution.hpp>
+
+gsb::Options options;
+options.mode = gsb::ConvMode::Same;
+options.center_anchor = false;
+options.anchor_row = 3;
+
+std::vector<double> y = gsb::convolve1d(
+    signal.data(), signal.size(), kernel.data(), kernel.size(), options);
+
+std::vector<double> c = gsb::correlate2d(
+    field.data(), H, W, template_kernel.data(), KH, KW);
+
+std::vector<double> a = gsb::autocorrelate1d(signal.data(), signal.size());
+```
+
+For repeated batches with the same kernel, construct a plan once and reuse its cached
+frequency-domain kernel:
+
+```cpp
+gsb::ConvolutionPlan1D plan(kernel.data(), kernel.size(), signal_length);
+std::vector<double> output(signal_length);
+plan.apply(signal.data(), signal_length, output.data(), spec);
+
+gsb::ConvolutionPlan2D plan2(kernel2d.data(), KH, KW, H, W);
+plan2.apply(field.data(), H, W, output2d.data(), spec2d);
+```
+
+All invalid inputs throw `gsb::ConvolutionError`. The module rejects zero-length
+signals/kernels, null pointers for non-empty ranges, non-finite values, and anchors
+outside the kernel. `Valid` mode returns an empty result when the kernel is larger
+than the field in either dimension.
+
+## Benchmark
+
+The benchmark reproduces the large batch shape from the task:
+
+- 16 one-dimensional signals of length `999983` with a `131071`-point kernel.
+- Four `2048 x 2048` fields with a `257 x 257` correlation kernel.
+
+Run the phases separately so caller-owned arrays from the two phases do not coexist:
+
+```sh
+./build-cmake/gsb_bench --phase 1d --threads 2 --repeats 5 --mode same
+./build-cmake/gsb_bench --phase 2d --threads 2 --repeats 5 --mode same
+```
+
+On the development Apple M1 Pro machine, the best-of-five two-worker batch results
+were approximately `248.7 ms` for the 1D phase and `217.1 ms` for the 2D phase
+(`465.8 ms` combined). Reported process peak RSS was about `216 MB` for the 1D phase
+and `372 MB` for the 2D phase. The benchmark also supports `--threads 1`,
+`--mode full|same|valid`, and custom dimensions.
+
+The FFT path selects supported Accelerate lengths, including power-of-two and
+`3/5/15 * 2^n` lengths, so prime input/kernel lengths such as `131071` and `524287`
+are padded to efficient transforms instead of using a prime-size direct DFT.

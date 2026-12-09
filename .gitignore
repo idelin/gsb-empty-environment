@@ -1,0 +1,8 @@
+/build/
+/build-cmake/
+/build-verify/
+/build-default/
+/build-default2/
+/*.o
+/*.a
+*.dSYM/
