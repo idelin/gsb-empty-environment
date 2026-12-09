@@ -1,0 +1,7 @@
+/build/
+/build-cmake/
+/build-verify/
+compile_commands.json
+*.o
+*.a
+*.dSYM/
