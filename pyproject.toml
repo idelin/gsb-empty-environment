@@ -2,3 +2,8 @@
 name = "w10-e07615e62c"
 version = "0.1.0"
 requires-python = ">=3.10"
+
+[tool.halognn]
+acceptance_tolerance = 1e-5
+partition_range = [2, 8]
+latency_ratio_baseline = 6.0
