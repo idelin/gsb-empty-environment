@@ -1,0 +1,2 @@
+/Library/Developer/CommandLineTools/usr/bin/ar qc libmcf.a CMakeFiles/mcf.dir/src/min_cost_flow.cpp.o
+/Library/Developer/CommandLineTools/usr/bin/ranlib libmcf.a
