@@ -1,0 +1,4 @@
+[project]
+name = "w10-a84d9776af"
+version = "0.1.0"
+requires-python = ">=3.10"
