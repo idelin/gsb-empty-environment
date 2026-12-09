@@ -1,4 +1,16 @@
 [project]
-name = "w10b2-11ee35d3d8"
+name = "seqclosed"
 version = "0.1.0"
 requires-python = ">=3.10"
+description = "High-performance exact closed frequent subsequence mining for discrete event sequences"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+pythonpath = ["."]
+
+[tool.setuptools]
+packages = ["seqclosed"]
+
+[tool.setuptools.package-data]
+seqclosed = ["libseqclosed_core.dylib", "libseqclosed_core.so", "seqclosed_core.dll"]
