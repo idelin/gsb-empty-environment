@@ -1,4 +1,29 @@
 [project]
 name = "w10-a84d9776af"
 version = "0.1.0"
+description = "Coordinated gradient accumulation, bad-batch skipping, out-of-order reassembly and decay-warmup shadow EMA with full checkpoint recovery (CPU PyTorch)."
 requires-python = ">=3.10"
+dependencies = [
+    "torch>=2.0",
+]
+
+[project.optional-dependencies]
+test = [
+    "pytest>=7.0",
+]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["shadow_gsb", "w10_a84d9776af"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+addopts = ["-ra"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
