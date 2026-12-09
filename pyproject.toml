@@ -2,3 +2,11 @@
 name = "w10-04229404f0"
 version = "0.1.0"
 requires-python = ">=3.10"
+description = "单机 CPU PyTorch 环形分块注意力（Ring Attention）模拟模块"
+dependencies = [
+    "torch>=2.0",
+    "numpy>=1.23",
+]
+
+[tool.setuptools]
+packages = ["ring_attention"]
