@@ -1,0 +1,9 @@
+build/
+build-*/
+*.o
+*.a
+*.dSYM/
+/dbg_*.cpp
+/rss_probe.cpp
+*.bqp
+*.bin
