@@ -1,0 +1,8 @@
+/build/
+/build-cmake/
+/build-asan/
+*.o
+*.obj
+*.log
+.DS_Store
+compile_commands.json
