@@ -1,0 +1,12 @@
+build/
+build-*/
+*.o
+*.obj
+*.a
+*.dylib
+*.so
+*.dSYM/
+oglp_tests
+oglp_bench
+compile_commands.json
+.DS_Store
