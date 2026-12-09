@@ -1,0 +1,14 @@
+/build/
+/build-*/
+*.o
+*.obj
+*.a
+*.dylib
+*.so
+grib2_cli
+grib2_bench
+grib2_example
+grib2_stream_tests
+*.grib2
+*.grb2
+*.log
