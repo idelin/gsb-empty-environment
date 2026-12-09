@@ -1,1 +1,113 @@
-大型航空结构低频振动模态分析与反应堆中子扩散临界本征值仿真宿主，每轮需针对阶数高达 20 万、含 280 万非零元的双精度稀疏对称刚度矩阵与稀疏对称正定质量矩阵（普遍存在多阶严格重根、间隔低至 1e-8 的紧密特征值簇、刚体零模态以及跨十个数量级的局部刚度反差），精确求出代数最小的 32 个广义特征值及对应的质量加权正交特征向量。线上监测显示，面对密集重根与高刚度反差模型时，现役特征值组件单轮耗时突破 52 秒；多次发生重根特征向量漏失、相邻紧密模态发生伪收敛混合导致质量加权正交性崩塌至万分之一级别，面对半正定或非正定质量矩阵时亦未能可靠报错而是输出含非数字的异常特征对，峰值内存冲破 5.6 吉字节。需要面向该 C++ 宿主交付可嵌入的高性能稀疏广义特征对求解模块：全部 32 组极端特征对的归一化广义残差与两两质量加权正交性偏差均须严格低于 1e-11，重根子空间须完整捕获且特征值严格按非降序排列；对维度不匹配、非对称矩阵、非正定质量矩阵、请求特征对数越界及非有限输入须准确报错；单核完成 20 万阶、280 万非零元强病态稀疏矩阵的前 32 个广义特征对精确求解总耗时不超过 820 毫秒，较常规参照至少 35 倍提速，峰值工作内存压在 560 兆字节以内。
+# GSB sparse generalized eigensolver
+
+Self-contained C++17 module for the smallest algebraic eigenpairs of the
+sparse symmetric generalized problem
+
+```text
+K x = lambda M x
+```
+
+where `K` is finite and symmetric and `M` is finite, symmetric and positive
+definite. The implementation targets 32-pair industrial vibration and neutron
+diffusion models with repeated roots, tightly clustered eigenvalues, rigid
+zero modes and large stiffness contrasts.
+
+## Public API
+
+```cpp
+#include "gsb/generalized_eigensolver.hpp"
+
+gsb::SparseMatrix K; // rows, cols, row_offsets, column_indices, values
+gsb::SparseMatrix M; // CSR, row-major offsets and column indices
+
+gsb::SolverOptions options;
+options.requested_eigenpairs = 32;
+options.residual_tolerance = 1.0e-12;
+
+gsb::SolveResult result = gsb::solve_smallest_generalized(K, M, options);
+
+// result.eigenvalues[j] is non-decreasing.
+// result.eigenvectors has size n * k and is column-major:
+//   eigenvectors[i + n * j] = component i of eigenvector j.
+// Columns are normalized so that X^T M X = I.
+```
+
+`gsb::certify(K, M, eigenvalues, eigenvectors)` independently recomputes the
+normalized generalized residuals and pairwise mass-orthogonality defects.
+
+The function throws `gsb::SolverError` with one of these codes:
+
+- `RequestedCountOutOfRange`: `k < 1` or `k > n`.
+- `DimensionMismatch`: matrix dimensions or array layouts disagree.
+- `NonFiniteInput`: NaN/infinity in matrix data or tolerances.
+- `NonSymmetricMatrix`: missing or inconsistent transpose entries.
+- `NonPositiveDefiniteMass`: symmetry/Cholesky or mass-Gram failure.
+- `SolverConvergenceFailure`: the accuracy contract cannot be certified.
+- `InvalidArgument` / `ResourceLimit`: malformed options or allocation limits.
+
+## Implementation notes
+
+- Input CSR is validated, sorted by column and duplicate entries are merged.
+- Symmetry is checked with a scale-aware tolerance and a transpose lookup.
+- Positive definiteness of `M` is checked explicitly. On Apple platforms the
+  Accelerate sparse Cholesky backend is used; the portable path uses dense
+  Cholesky for small matrices and the solver's mass-weighted Gram factorization
+  as the large-matrix guard.
+- Small problems (`n <= 1024`) use a dense generalized transformation, Cholesky
+  factorization of `M` and LAPACK/Accelerate symmetric eigensolver.
+- Large problems use a block, mass-orthonormal Rayleigh-Ritz solver with:
+  - block expansion for repeated and clustered subspaces;
+  - thick restart retaining the lowest Ritz subspace;
+  - incremental Rayleigh matrices;
+  - diagonal Jacobi correction and an optional Accelerate shift-invert
+    Cholesky correction;
+  - final mass-QR normalization and Rayleigh-Ritz polishing.
+- Apple builds link Accelerate for optimized BLAS/LAPACK and sparse direct
+  correction. Other platforms use the built-in C++ kernels and Jacobi fallback.
+
+## Build and test
+
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+```
+
+The unit test covers diagonal repeated roots and `1e-8` clusters, a
+non-identity mass matrix with a known spectral construction, a 1200-order
+tridiagonal reference, 600 repeated rigid-zero blocks and all required input
+error classes.
+
+The large benchmark builds a 200000-order CSR matrix with about 2.84 million
+nonzeros and runs 32 pairs:
+
+```bash
+./build/gsb_benchmark fem direct 32 24 200000
+./build/gsb_benchmark graph iter 32 60 200000
+```
+
+Arguments are: `scenario`, `backend` (`direct` or `iter`), requested count,
+maximum iterations and optional matrix dimension. The benchmark prints wall
+time, internal solver time, certified residual/orthogonality metrics and peak
+RSS.
+
+## Accuracy contract
+
+The returned result is accepted by the strict path only when every reported
+normalized generalized residual and every pairwise mass-orthogonality defect is
+below `1e-11`. The default internal target is `1e-12`, leaving margin for the
+independent certification metric. Eigenvalues are returned in non-decreasing
+order and the complete requested block is mass-orthonormalized at finalization.
+
+## Layout
+
+- `include/gsb/generalized_eigensolver.hpp`: public C++ API and result types.
+- `src/solver.cpp`: validation routing and public entry points.
+- `src/sparse.cpp`: CSR validation, canonicalization, symmetry and SpMV.
+- `src/certify.cpp`: residual and mass-orthogonality certification.
+- `src/dense.hpp`: BLAS/LAPACK wrappers and portable dense fallbacks.
+- `src/dense_solver.cpp`: small dense generalized path.
+- `src/sparse_solver.cpp`: large sparse block Rayleigh-Ritz solver.
+- `src/apple_direct.hpp`: optional Accelerate sparse Cholesky adapter.
+- `tests/test_eigensolver.cpp`: correctness and error-handling tests.
+- `tests/benchmark_large.cpp`: large sparse performance/memory harness.
