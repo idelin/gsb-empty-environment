@@ -1,0 +1,2 @@
+/Library/Developer/CommandLineTools/usr/bin/ar qc libmcap_stream.a CMakeFiles/mcap_stream.dir/src/mcap_stream.cpp.o
+/Library/Developer/CommandLineTools/usr/bin/ranlib libmcap_stream.a

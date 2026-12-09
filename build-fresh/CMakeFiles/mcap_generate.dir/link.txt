@@ -1,0 +1,1 @@
+/Library/Developer/CommandLineTools/usr/bin/clang++ -O3 -DNDEBUG -isysroot /Library/Developer/CommandLineTools/SDKs/MacOSX26.4.sdk -Wl,-search_paths_first -Wl,-headerpad_max_install_names CMakeFiles/mcap_generate.dir/tools/mcap_generate.cpp.o -o mcap_generate  libmcap_stream.a
