@@ -2,3 +2,10 @@
 name = "w09-41119be37b"
 version = "0.1.0"
 requires-python = ">=3.10"
+description = "CPU-only shard-aligned preference pair (DPO) forward/backward numerics"
+dependencies = [
+    "torch",
+]
+
+[tool.setuptools]
+packages = ["shard_dpo", "tests"]
