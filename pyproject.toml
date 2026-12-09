@@ -2,3 +2,21 @@
 name = "w10b2-a43081fc96"
 version = "0.1.0"
 requires-python = ">=3.10"
+dependencies = ["torch>=2.0"]
+
+[project.optional-dependencies]
+test = ["pytest>=7.0"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.setuptools]
+py-modules = [
+    "cross_shard_ssm",
+    "cross_shard",
+    "ssm_scan",
+    "solution",
+    "verify_acceptance",
+]
