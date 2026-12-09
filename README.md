@@ -1,1 +1,144 @@
-航空发动机复杂叶身气动造型布尔修剪、精密汽车冲压模具曲面间隙干涉检验与高阶几何建模内核需要在单核上针对成对的高阶三维非均匀有理 B 样条曲面（每张曲面阶数覆盖一次至五次、包含多达两百乘两百个非均匀节点区间、允许携带大跨度正有理权重及内部多连通参数域裁剪环）高频计算全部精确曲面交集：无遗漏提取所有开放交线弧段、内部封闭交线孤立环、孤立切触交点以及局部重合面域边界，输出每条交线在三维物理空间与两张曲面各自二维参数域中的高精度同步对应采样曲线，并在交线出现自交鞍点、切触分支或裁剪边界截断处输出完整无歧义的拓扑分支连接图。线上实测表明，面对两张高阶曲面发生低角度掠切相交、存在极小内部封闭交线环、交线在奇异切触点处发生四支交汇或尖点折返、节点矢量含多重内部重节点导致连续性降阶以及有理权重跨度达六个数量级的复杂曲面求交实例时，现有曲面求交后端频繁出现封闭孤立交环彻底漏检、切触奇异点处分支错连断裂、三维交线点反投影回两张曲面出现十万分之一以上裂缝偏差或单核耗时突破数秒。请为该几何造型宿主交付零第三方依赖的可嵌入 C++20 高阶裁剪有理样条曲面精确求交与奇异拓扑解析组件，支持复用预配置工作缓冲对成对曲面高频连续求交。多目标验收：在包含五次非均匀有理节点、多连通裁剪边界、内部封闭交环、掠切接触与奇异鞍点分支的双精度基准曲面求交集上，单核稳态完成全量精确求交与分支拓扑构建的总耗时不超过 380 毫秒；全部测试用例中，零漏检任何封闭交环、开放交段或孤立切触点，交线上任意采样点在两张曲面对应参数坐标处的三维空间坐标相对重合偏差不超过一万亿分之一，全部交线严格受限于两张曲面的有效裁剪域内，奇异交汇点与边界截断点的拓扑分支连接关系百分之百准确；稳态重复求交执行期严格零动态堆内存分配；正确处理两曲面完全不相交、精确重合重叠面片、退化极点边界以及非法非单调节点矢量、非正有理权重、越界阶数与非有限浮点控制点输入拦截，且在极端掠切退化与高压输入下保持零内存越界、零未初始化读、零泄漏、零数据竞争与零未定义行为。
+# GSB NURBS Intersection Component
+
+Zero-third-party-dependency, embeddable C++20 component for pairwise high-order
+NURBS surface intersection, synchronized parameter correspondence, trimming,
+closed-loop extraction, isolated contacts and singular branch topology.
+
+The public umbrella header is `include/gsb/gsb.hpp`. The implementation is
+header-only and uses only the C++ standard library.
+
+## Build and verification
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel 2
+ctest --test-dir build --output-on-failure
+./build/bench_gsb --scene all --iterations 51
+```
+
+The CTest suite in `tests/test_gsb.cpp` contains 2290 assertions covering:
+
+- Degree 1–5 non-uniform NURBS, repeated internal knots and reduced continuity.
+- Positive rational weights spanning six orders of magnitude.
+- Open intersection arcs and high-precision A/B parameter correspondence.
+- Internal closed rings and cyclic graph edges.
+- Low-angle grazing intersections.
+- Four-way saddle junctions and cusp turnaround.
+- Isolated tangential contacts.
+- Outer/hole multi-connected trim domains and trim-boundary nodes.
+- Exact identical overlap patches.
+- Disjoint surfaces and degenerate pole controls.
+- Invalid degree, knot vector, weight and finite-control-point input.
+- Reused `Workspace`/`IntersectionResult` steady-state zero heap allocation.
+
+The suite also runs cleanly under AddressSanitizer plus
+UndefinedBehaviorSanitizer with Apple Clang 21 on macOS/arm64.
+
+In the shared development container used for validation, the Release benchmark
+medians were approximately: ring `73 ms`, saddle `96 ms`, cusp `138 ms`,
+trimmed ring `84 ms`, and degree-five rational plane `20 ms`; all were below
+the `380 ms` target. The host had very high unrelated load during some runs,
+so p95/max values are reported by `bench_gsb`.
+
+## Minimal embedding example
+
+```cpp
+#include "gsb/gsb.hpp"
+
+gsb::NurbsSurface surfaceA;
+gsb::NurbsSurface surfaceB;
+// Fill degreeU/degreeV, knotsU/knotsV, controlU/controlV,
+// controlPoints, weights and optional trimLoops.
+
+gsb::IntersectionOptions options;
+options.meshResolutionU = 96;
+options.meshResolutionV = 96;
+
+gsb::Workspace workspace;       // Reuse for repeated pairs.
+gsb::IntersectionResult result; // Reuse to retain sample capacities.
+
+const gsb::SolveStatus status =
+    gsb::intersectSurfaces(surfaceA, surfaceB, options, workspace, result);
+
+if (status != gsb::SolveStatus::Ok) {
+    // result.error contains the validation/numerical failure.
+}
+
+for (const gsb::IntersectionCurve& curve : result.curves) {
+    for (const gsb::CorrespondenceSample& sample : curve.samples) {
+        // sample.point is the 3D intersection.
+        // sample.uA/vA and sample.uB/vB are synchronized parameters.
+        // sample.residual is |S_A(uA,vA) - S_B(uB,vB)|.
+    }
+}
+
+for (const gsb::TopologyNode& node : result.nodes) {
+    // node.kind, node.position and node.incidentEdges describe the graph.
+}
+for (const gsb::TopologyEdge& edge : result.edges) {
+    // edge.startNode/endNode/curveId connect curves and topology nodes.
+}
+```
+
+For high-frequency calls, construct one `Workspace` and one
+`IntersectionResult`, call `intersectSurfaces` repeatedly, and keep the same
+option object when possible. Warm-up calls grow retained vectors; the included
+allocation test verifies zero `operator new` calls during 20 subsequent solves
+on the same ring pair.
+
+## Data conventions
+
+- `degreeU` and `degreeV` are polynomial B-spline degrees in `[1, 5]`.
+  If a host uses mathematical order `k`, pass `degree = k - 1`.
+- For `controlCount` controls and degree `p`, the knot vector length is
+  `controlCount + p + 1`.
+- Knots must be finite and non-decreasing. Repeated internal knots are
+  supported and intentionally reduce continuity.
+- Every weight must be finite and strictly positive.
+- Control points must be finite `Vec3` values.
+- A trim loop is a closed ordered list of parameter-space `Vec2` points.
+  Multiple loops use combined even-odd containment; an outer loop plus inner
+  hole loops represents multi-connected trimming. Boundary points are accepted
+  as valid domain limits.
+- The public result separates sampled curves, topology nodes/edges, isolated
+  contacts and overlap regions.
+
+## Algorithm outline
+
+1. Validate all surface and trim inputs before numerical work.
+2. Tessellate each NURBS surface into a triangle mesh and build a BVH.
+3. Find triangle-intersection seeds and nearby tangent/proximity seeds.
+4. Refine seeds with a damped four-parameter minimum-norm Gauss-Newton solve
+   for `S_A(uA,vA) - S_B(uB,vB) = 0`.
+5. Continue along the intersection tangent using synchronized parameter
+   predictors, adaptive step rejection and Newton refinement.
+6. Detect near-tangent crossings along trace chords, refine singular sites,
+   probe local branches, cluster outgoing directions and trace each branch.
+7. Clip traces against the surface parameter rectangles and all trim loops;
+   solve boundary-truncation points with the intersection equations plus a
+   trim-line constraint.
+8. Merge cyclic seam pieces for trimmed closed loops, deduplicate duplicate
+   branch arcs, classify singular nodes by degree/geometry and assemble the
+   unambiguous node/edge graph.
+9. Use an exact data-equality fast path for identical overlapping patches and
+   report their boundary curves and overlap regions.
+
+The numerical target is double-precision correspondence; the validation suite
+observes residuals and relative coordinate errors around machine precision
+(typically `1e-15`). Increase `meshResolutionU/V` or reduce
+`traceSpacingFactor` for unusually small features.
+
+## Source layout
+
+- `include/gsb/math.hpp`: `Vec2`, `Vec3`, boxes and linear helpers.
+- `include/gsb/nurbs.hpp`: validation, Cox–de Boor basis, rational evaluation,
+  trim containment.
+- `include/gsb/result.hpp`: public result/options and reusable workspace.
+- `include/gsb/engine.hpp`: tessellation, BVH, triangle intersection/distance.
+- `include/gsb/engine_refine.hpp`: Newton refinement and singular refinement.
+- `include/gsb/engine_clip.hpp`: trim events, boundary constraints and clipping.
+- `include/gsb/engine_trace.hpp`: continuation and singular branch tracing.
+- `include/gsb/engine_solve.hpp`: orchestration and topology assembly.
+- `include/gsb/gsb.hpp`: single umbrella include.
+- `tests/test_gsb.cpp` and `tests/scenes.hpp`: acceptance/edge tests and scenes.
+- `bench/bench_gsb.cpp`: reusable-workspace timing benchmark.
