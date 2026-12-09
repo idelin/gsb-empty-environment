@@ -1,0 +1,6 @@
+/build/
+/build-cmake/
+*.o
+*.obj
+*.dSYM/
+compile_commands.json
