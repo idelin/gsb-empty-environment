@@ -1,0 +1,8 @@
+/build/
+/build-*/
+*.o
+*.a
+compile_commands.json
+/debug_cyc
+/scan_micro
+*.dSYM/
