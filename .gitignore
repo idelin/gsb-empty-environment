@@ -1,0 +1,7 @@
+build/
+build-*/
+scratch/
+*.o
+*.obj
+*.gch
+compile_commands.json
