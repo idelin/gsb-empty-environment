@@ -2,3 +2,16 @@
 name = "w09-fd12e65c49"
 version = "0.1.0"
 requires-python = ">=3.10"
+description = "Dependency-free batched entropy-regularised optimal transport"
+readme = "README.md"
+
+[build-system]
+requires = []
+build-backend = "build_backend"
+backend-path = ["."]
+
+[tool.setuptools]
+packages = ["w09_fd12e65c49", "entropy_ot", "gsb_ot"]
+
+[tool.setuptools.package-data]
+w09_fd12e65c49 = ["csinkhorn.c", "_entropy_ot_native.dylib", "_entropy_ot_native.so"]
