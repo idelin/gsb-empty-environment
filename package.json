@@ -1,0 +1,8 @@
+{
+  "name": "w10-be5a317c4f",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --experimental-strip-types --test"
+  }
+}
