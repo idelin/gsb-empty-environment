@@ -2,3 +2,8 @@
 name = "w10-d9f216847d"
 version = "0.1.0"
 requires-python = ">=3.10"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+addopts = "-ra"
