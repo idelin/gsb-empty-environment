@@ -1,1 +1,110 @@
-具身智能仿真刚体碰撞体装配、工业级三维实体造型引擎与神经隐式曲面后处理管线需要在单核上对两个各自包含高达五万个三角面片（合计十万面片）的三维可定向闭合无自交流形三角网格（允许各自包含多连通分量、内部空腔与高亏格贯通孔洞）高频执行精确三维实体集合运算（支持并集、交集与差集三种模式），输出严格闭合、无自交、法向一致朝外且合并共面冗余细分后的可定向流形三角网格及其精确体积与表面积。线上实测表明，面对两网格存在大面积严格共面同向或反向重叠贴合、网格棱边精确落于另一网格面片或共线重合、多组面片在同一点高重数交汇、十亿分之一量级极窄缝隙与零厚度薄片贴触等退化构型时，现有网格集合运算后端频繁出现局部破洞、非流形边与悬挂退化片、结果网格产生新自交、内外归属翻转导致体积与欧拉示性数严重失真、求解死循环或单核耗时突破数秒。请为该三维建模宿主交付零第三方依赖的可嵌入 C++20 三维流形三角网格精确集合运算与拓扑重构组件，支持复用预配置工作缓冲对成对网格高频连续执行并交差运算。多目标验收：在合计十万面片且包含大面积共面重叠、共线棱边切触、高亏格贯通孔洞与极窄缝隙的双精度基准网格对上，单核稳态完成精确集合运算并输出闭合流形网格的总耗时不超过 380 毫秒；全部运算结果严格满足百分之百闭合可定向流形（零边界边、零非流形边、零面片自交、全部连通分量满足欧拉示性数），且并集体积加交集体积严格等于两输入网格体积之和（相对偏差不超过一万亿分之一）、差集与交集互不重叠且并合回原输入网格；全部输出顶点严格落于原面片平面或其精确交线交点上（最大几何偏差不超过一千亿分之一）；稳态重复运算执行期严格零动态堆内存分配，工作内存上限不超过每面片 192 字节；正确处理完全分离网格、严格包含嵌套网格、完全重合网格（差集返回空网格）、零体积切触退化以及非闭合、非流形或非有限坐标输入拦截，且在极端共面退化与高压输入下保持零内存越界、零未初始化读、零泄漏、零数据竞争与零未定义行为。
+# GSB Manifold Boolean Component
+
+Zero-third-party-dependency, embeddable C++20 Boolean and topology
+reconstruction for closed orientable triangle meshes. It supports union,
+intersection and `A - B`, reusable scratch buffers, volume/area metrics,
+input validation and strict output topology checks.
+
+Public API: `include/gsb/gsb_boolean.hpp`. Implementation:
+`src/gsb_boolean.cpp`. The library uses only the C++ standard library.
+
+## Build and test
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
+ctest --test-dir build --output-on-failure
+```
+
+Targets include `gsb_boolean`, `gsb_test` (CTest), `gsb_smoke`,
+`gsb_overlap_debug` and `gsb_bench`.
+
+The benchmark generates two level-6 recursively subdivided boxes with 49,152
+triangles each (98,304 total), including large coplanar overlap, collinear
+edges and shifted contact curves:
+
+```sh
+./build/gsb_bench 6 1 10
+```
+
+It verifies `V(U)+V(I)=V(A)+V(B)` and `V(A-B)+V(I)=V(A)`.
+
+If `/usr/bin/ar` is an inactive Xcode shim, configure with the real Command Line
+Tools tools:
+
+```sh
+cmake -S . -B build-cmake -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_CXX_COMPILER="$(command -v clang++)" \
+  -DCMAKE_AR=/Library/Developer/CommandLineTools/usr/bin/ar \
+  -DCMAKE_RANLIB=/Library/Developer/CommandLineTools/usr/bin/ranlib
+```
+
+## Usage
+
+```cpp
+#include "gsb/gsb_boolean.hpp"
+
+gsb::Mesh a, b;
+// Fill vertices and uint32 triangle indices.
+
+gsb::EngineConfig config;
+gsb::BooleanEngine engine(config);
+gsb::Workspace workspace(config); // Reuse across high-frequency calls.
+gsb::Mesh result;                 // Reuse when possible.
+gsb::Metrics metrics;
+
+gsb::Status status = engine.execute(
+    a, b, gsb::BooleanOp::Union, result, metrics, &workspace);
+```
+
+Warm up once with a representative pair so retained workspace/output capacity
+is ready for steady repeated calls. `Workspace::approximateBytes()` reports
+retained scratch capacity. A one-shot `gsb::booleanOperation` helper and a
+stable C ABI (`gsb_create`, `gsb_execute`, `gsb_result_release`,
+`gsb_destroy`) are also provided.
+
+## Verification coverage
+
+- Fully separated, nested/contained and identical meshes; identical difference
+  returns an empty mesh.
+- Large strict coplanar overlap, face-to-face contact and point contact.
+- Zero-volume tangent contact and empty intersection/difference cases.
+- Non-finite coordinates, out-of-range indices, open edges, non-manifold edges
+  and inconsistent orientation are rejected.
+- Overlapping spheres satisfy volume additivity; a 3,072-triangle torus checks
+  genus-zero Euler validation and disjoint high-genus union.
+- CTest passes and the test binary is clean under Clang ASan+UBSan in the
+  development environment.
+
+## Pipeline
+
+1. Validate finite coordinates, indices, edges, winding, vertex links and
+   per-component Euler characteristic.
+2. Build compact AABB BVHs.
+3. Enumerate BVH leaf pairs and compute triangle intersections: plane-line
+   interval overlap for non-coplanar pairs and convex 2D polygon clipping for
+   coplanar overlaps.
+4. Build per-source-triangle planar line arrangements, triangulate convex cells
+   and create candidates with shared cut anchors.
+5. Classify candidates with BVH ray winding; handle coplanar same/opposite
+   contacts explicitly.
+6. Apply the union/intersection/difference selection table and reverse B
+   orientation for `A - B`.
+7. Weld tight intersection anchors, compact vertices and synchronize T-junctions.
+8. Merge connected coplanar patches, reconstruct boundary loops and run final
+   manifold validation. If a dense collinear reconstruction is rejected, retain
+   the safe pre-merge manifold triangulation.
+9. Normalize outward orientation and compute compensated volume/area.
+
+Coordinates are original input coordinates or computed plane/intersection
+points. Default weld tolerance is `1e-11` at unit scale; geometric tolerances
+are scale-aware.
+
+## Threading
+
+The implementation is deterministic and single-threaded. A `BooleanEngine`
+or `Workspace` instance is not safe for concurrent use; use separate instances
+or an external lock for parallel pairs.
+
+`tools/inspect_obj.js` is an optional dependency-free Node.js OBJ topology
+inspector used during development; it is not part of the C++ component.
