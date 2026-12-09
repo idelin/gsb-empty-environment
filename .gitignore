@@ -1,0 +1,6 @@
+/build*/
+/build-san/
+*.o
+*.obj
+*.a
+*.dSYM/
