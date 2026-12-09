@@ -1,4 +1,23 @@
 [project]
 name = "w10b2-6a244eb61d"
 version = "0.1.0"
+description = "Memory-bounded VocabParallel label-smoothed cross entropy with Z-loss"
 requires-python = ">=3.10"
+dependencies = ["torch>=2.0"]
+
+[project.optional-dependencies]
+test = ["pytest>=7.0"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["vocab_parallel_loss*"]
+
+[tool.setuptools]
+py-modules = ["solution"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
