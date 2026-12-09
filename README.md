@@ -1,1 +1,89 @@
-多维人群交叉归因诊断套件需要对高维稀疏列联表实时计算精确对数似然比统计量、独立性检验结果以及归一化关联效应量。线下复盘发现该模块在稀疏业务表上破绽百出：表中存在大量零频数单元格或全零行/全零列时，期望频数为零直接触发除零异常或产生非数；边际频数极度偏斜（最大行和与最小行和相差百万倍以上）时，对数似然比因浮点抵消竟跌成负数，归一化效应量突破一的上限；任意交换行顺序或列顺序，甚至对表格整体转置后，统计量与效应量都会出现不可忽视的波动；而把所有单元格频数同步放大相同正整数倍时，似然比未按比例线性放大，效应量也未能保持绝对尺度不变。为该归因套件开发可导入的纯 Python 标准库多维列联表分析模块，支持稀疏坐标流累加、分片表合并与统计量导出。模块必须保证：自动剥离零边际后自由度精确无误，任意行列置换与矩阵转置下似然比、自由度及效应量完全不变；对任意独立乘积分布表似然比恒为零，一般合法表似然比严格非负且效应量恒落于零到一闭区间；全体频数乘以正倍数时似然比严格一次齐次而效应量绝对不变；百万级非零单元格流式聚合内存与非零格数线性相关，且对负频数、全零表与单行单列退化返回明确结构化状态。
+# 稀疏多维列联表诊断模块
+
+纯 Python 标准库实现的多维列联表分析模块。表以 `coord -> frequency`
+的稀疏字典存储，分析成本与非零单元格数成正比，不会物化
+`product(shape)` 大小的稠密矩阵。
+
+## 快速使用
+
+```python
+from contingency_analysis import SparseContingencyTable, analyze_table
+
+records = [
+    ((0, 0, 0), 12),
+    ((0, 0, 1), 7),
+    ((0, 1, 0), 5),
+    ((1, 1, 1), 19),
+]
+
+table = SparseContingencyTable.from_records(records)  # 自动推断三维
+result = analyze_table(table)
+
+print(result.statistic)             # G2 对数似然比统计量
+print(result.degrees_of_freedom)    # 剥离零边际后的精确自由度
+print(result.effect_size)           # [0, 1] 内的归一化关联效应量
+print(result.p_value)               # 卡方独立性检验 p 值
+print(result.status)                # ok / empty / degenerate / ...
+```
+
+二维表也可以从稠密数据构造，空行和空列会保留在 `original_shape`
+中，并在分析时自动剥离：
+
+```python
+table = SparseContingencyTable.from_dense(
+    [[0, 0, 0], [0, 4, 2], [0, 3, 5]],
+    row_labels=["zero-row", "a", "b"],
+    col_labels=["zero-col", "x", "y"],
+)
+```
+
+## 稀疏流与分片
+
+```python
+table = SparseContingencyTable(ndim=3, labels=[..., ..., ...])
+for coord, count in stream:       # coord 是三元组，count 是整数
+    table.add(coord, count)       # 重复坐标自动累加
+
+merged = shard_a.merge(shard_b)   # 返回新表；in_place=True 可原地合并
+merged_statistics = merged.analyze()
+```
+
+`add` 同时支持 `table.add((row, col), count)`、`table.add(row, col, count)`
+和 `table.add(row, col, count=count)`。负频数默认不抛异常，而是记录
+结构化 `negative_frequency` 状态；传入 `strict=True` 可改为立即抛出
+`ValueError`。
+
+## 统计保证
+
+- 先移除一维边际为零的行、列或轴层级，再计算自由度
+  `prod(active_levels[axis] - 1)`，因此不会出现零期望频数除法。
+- 独立乘积表通过整数等式精确识别，`G2` 严格返回 `0.0`。
+- 单元格对数项先按数值排序，再用 `math.fsum` 求和；行列置换、
+  轴置换和矩阵转置得到逐位一致的统计量。
+- 所有频数先按其最大公约数缩放，`G2` 对正整数倍缩放严格一次齐次，
+  效应量完全不受绝对频数尺度影响。
+- 效应量使用 Cramér's V 的 `G2` 归一化形式并显式截断到 `[0, 1]`；
+  另提供 `mutual_information` 与 `normalized_mutual_information`。
+- 非法或退化输入不会产生 `NaN`/异常：`status` 为 `negative_frequency`、
+  `empty` 或 `degenerate`，数值字段保持为零。
+- `chi2_survival` 使用标准库实现的正则化不完全 Gamma 函数，不依赖
+  SciPy 或 NumPy。
+
+## 导出
+
+```python
+result.to_dict()
+result.to_json(indent=2)
+table.export_statistics(format="json", path="statistics.json")
+table.export_statistics(format="csv", path="statistics.csv")
+table.to_json()                   # 稀疏单元格本身
+```
+
+兼容模块名包括 `sparse_contingency`、`contingency` 和
+`multiway_contingency`，均可直接导入同一套 API。
+
+运行标准库测试：
+
+```bash
+python -m unittest discover -s tests -v
+```

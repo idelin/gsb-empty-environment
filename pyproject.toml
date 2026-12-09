@@ -2,3 +2,7 @@
 name = "w10-f9dbd688fb"
 version = "0.1.0"
 requires-python = ">=3.10"
+
+[tool.setuptools]
+packages = ["contingency_analysis", "w10_f9dbd688fb"]
+py-modules = ["contingency", "multiway_contingency", "sparse_contingency"]
