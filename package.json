@@ -2,7 +2,18 @@
   "name": "w10-25f294b977",
   "private": true,
   "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./stream": "./src/jq-fast-stream.ts",
+    "./lexer": "./src/jq-stream-parser.ts",
+    "./package.json": "./package.json"
+  },
   "scripts": {
-    "test": "node --experimental-strip-types --test"
+    "test": "node --experimental-strip-types --test test/jq-stream-parser.test.ts",
+    "bench": "node --experimental-strip-types scripts/throughput.ts",
+    "stress": "node --experimental-strip-types scripts/deep-stress.ts",
+    "check": "node --experimental-strip-types --check src/jq-stream-parser.ts && node --experimental-strip-types --check src/jq-fast-parser.ts && node --experimental-strip-types --check src/jq-fast-stream.ts && node --experimental-strip-types --check src/index.ts"
   }
 }
