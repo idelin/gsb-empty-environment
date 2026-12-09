@@ -1,4 +1,17 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "w10b3-124889a376"
 version = "0.1.0"
 requires-python = ">=3.10"
+
+[tool.setuptools]
+py-modules = [
+    "zinb_stats",
+    "count_stats",
+    "zi_count_stats",
+    "zero_inflated_count_stats",
+]
+packages = ["w10b3_124889a376"]
