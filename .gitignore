@@ -1,0 +1,6 @@
+/build/
+/build-probe/
+*.o
+*.obj
+*.out
+*.log
