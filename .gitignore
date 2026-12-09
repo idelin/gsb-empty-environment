@@ -1,0 +1,8 @@
+build/
+build-*/
+*.o
+*.obj
+*.gch
+*.out
+*.log
+.DS_Store
