@@ -1,0 +1,7 @@
+build/
+build-*/
+*.o
+*.obj
+compile_commands.json
+tests/debug_dump
+build/dbg_*.ion
