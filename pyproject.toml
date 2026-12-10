@@ -2,3 +2,10 @@
 name = "w11-15c68520f0"
 version = "0.1.0"
 requires-python = ">=3.10"
+
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+py-modules = ["streaming_robust_mad", "robust_mad"]
