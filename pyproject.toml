@@ -1,4 +1,25 @@
 [project]
 name = "w11-a6678b0e50"
 version = "0.1.0"
+description = "Cross-shard AdaLN-Zero modulation alignment for CPU DiT training hosts"
 requires-python = ">=3.10"
+
+[project.optional-dependencies]
+cpu = ["torch>=2.0"]
+test = ["pytest>=7.0", "numpy>=1.24"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["cross_shard_adaln*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+pythonpath = ["."]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
