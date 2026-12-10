@@ -1,0 +1,10 @@
+/build/
+/build-*/
+*.o
+*.a
+*.so
+*.dylib
+*.exe
+nearest_pair_tests
+nearest_pair_bench
+nearest_pair_query_perf
