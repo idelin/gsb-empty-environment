@@ -1,0 +1,6 @@
+#ifndef ROBUST_STATS_FORWARDING_HEADER
+#define ROBUST_STATS_FORWARDING_HEADER
+
+#include "include/robust_stats.hpp"
+
+#endif  // ROBUST_STATS_FORWARDING_HEADER
