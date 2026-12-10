@@ -1,0 +1,10 @@
+/build/
+/build-*/
+*.o
+*.obj
+*.a
+*.dylib
+*.so
+*.exe
+*.out
+*.tmp
