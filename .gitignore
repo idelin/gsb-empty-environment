@@ -1,0 +1,6 @@
+/build/
+/build-*/
+/scratch/
+*.o
+*.a
+compile_commands.json

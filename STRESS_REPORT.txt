@@ -1,0 +1,21 @@
+mt-topology stress report
+========================
+date_utc: 2026-12-10T20:04:35Z
+faces: 10000000 seed: 20261211
+mesh: /Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5kneVUTD/run-3/gsb-single-9u6iz9mr/tmp/mt_stress/mesh_10000000.mtm
+
+fast build times (s): 0.64735 0.630236 0.598886 0.646157 0.656286
+fast best build (s):  0.598886
+fast median (s):      0.646157
+fast peak RSS:        631848960 bytes (602.6 MiB)
+baseline build times (s): 13.0914 15.3709 13.4453
+baseline best (s):    13.0914
+baseline median (s):  13.4453
+baseline peak RSS:    2036596736 bytes (1942.2 MiB)
+speedup median/median: 20.81x
+speedup base-median/fast-best: 22.45x
+speedup vs task baseline 14.0s (fast median/best): 21.67x / 23.38x
+canonical comparison: COMPARE MATCH: faces=10000000 edges=15018400 nonManifold=6324 boundary=75200 loops=16300 shells=2500 closedShells=2097 dangling=5000
+
+Acceptance targets: speedup >= 25x vs the associative baseline,
+fast peak RSS <= 640 MiB, canonical reports identical.
