@@ -2,3 +2,19 @@
 name = "w11-602bf93824"
 version = "0.1.0"
 requires-python = ">=3.10"
+description = "Dependency-free streaming weighted multiclass CE and ECE with exact shard merge semantics"
+readme = "README.md"
+dependencies = []
+
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+py-modules = ["multiclass_eval", "streaming_eval"]
+packages = ["streaming_multiclass"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-ra"
