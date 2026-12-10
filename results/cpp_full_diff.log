@@ -1,0 +1,13 @@
+loaded ABI dylib: hftbook/libhftbook.dylib
+[1] handcrafted edge scenario
+  flags=1 rows=25 max_abs_diff=0.000e+00
+  abi-vs-direct max_abs_diff=0.000e+00
+  flags=0 rows=25 max_abs_diff=0.000e+00
+[2] random medium differential (200k events, every sample)
+  rows=200000 max_abs_diff=0.000e+00
+  abi-vs-direct max_abs_diff=0.000e+00
+[3] full 10M-day differential (2000 samples)
+  max_abs_diff=0.000e+00  fast=1196.0 ms  ref=1974.6 ms
+
+ALL DIFF TESTS PASSED
+CPP_FULL_EXIT=0

@@ -1,0 +1,25 @@
+hftbook 1.0.0 on Python 3.13.15 (darwin)
+[PASS] native library loaded -- hft_ncols=46
+[PASS] edge scenario native-vs-reference <= 1e-12 -- max_abs_diff=0.000e+00 at None
+[PASS] edge row5 bid1 price/size -- px=100.0 sz=300.0
+[PASS] edge row5 ask1 price/size -- px=100.001 sz=200.0
+[PASS] edge row5 imbalance/micro -- imb=0.12903225806451613 micro=100.0006
+[PASS] edge row14 one-sided fallback -- bid1sz=60.0 ask1sz=0.0 micro=100.0
+[PASS] edge row19 aggregated size 10+35 -- bid1sz=45.0
+[PASS] edge final empty-book zero boundaries -- vwap=100.00144444444445
+[PASS] random 4k dense native-vs-reference <= 1e-12 -- max_abs_diff=2.842e-14 at (103, 41, 100.00484054054053, 100.00484054054056)
+[PASS] random 100k/500 native-vs-reference <= 1e-12 -- max_abs_diff=2.842e-14 at (22, 41, 99.99924166666665, 99.99924166666668)
+generating 10,000,000 compact events ...
+generation took 31.95s
+replay iteration 0: 0.9933s (10.1 M events/s) cpu=0.8776s
+replay iteration 1: 0.9698s (10.3 M events/s) cpu=0.8602s
+replay iteration 2: 0.9176s (10.9 M events/s) cpu=0.8551s
+[PASS] 10M replay <= 1.1s (best of 3 wall) -- best=0.9176s limit=1.1s
+[PASS] peak resident memory <= 350 MiB -- rss=230.8 MiB limit=350.0
+[PASS] pressure matrix finite -- rows=2000 cols=46
+
+report written to /Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5kcrIW9J/workspace/results/check_report.json
+RESULT: ALL CHECKS PASSED
+dlopen ok
+Py_Initialize returned
+CHECK_EXIT=0

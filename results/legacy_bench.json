@@ -1,0 +1,18 @@
+{
+  "n_events": 10000000,
+  "n_samples": 2000,
+  "generate_seconds": 36.91,
+  "native_wall_seconds": [
+    1.0009,
+    1.0882
+  ],
+  "native_cpu_seconds": [
+    0.879,
+    0.8591
+  ],
+  "native_best_wall": 1.0009,
+  "legacy_wall_seconds": 248.17,
+  "legacy_cpu_seconds": 194.76,
+  "speedup_wall_vs_best_native": 247.9,
+  "speedup_cpu": 226.7
+}
