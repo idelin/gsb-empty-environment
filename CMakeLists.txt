@@ -1,0 +1,4 @@
+cmake_minimum_required(VERSION 3.16)
+project(w11_f1b23f5b29 CXX)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
