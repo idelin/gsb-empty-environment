@@ -1,4 +1,30 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "w11-5a71f05470"
-version = "0.1.0"
+version = "1.0.0"
+description = "Exact native cosine similarity join for 500k sparse normalized vectors"
+readme = "README.md"
 requires-python = ">=3.10"
+dependencies = ["numpy>=1.23"]
+
+[project.scripts]
+cosjoin = "cosjoin.cli:main"
+
+[tool.setuptools]
+packages = ["cosjoin", "w11_5a71f05470"]
+
+[tool.setuptools.package-data]
+cosjoin = [
+    "_lib/*.dylib",
+    "_lib/*.so",
+    "_lib/*.dll",
+    "native/*.cpp",
+    "native/*.h",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
