@@ -2,3 +2,11 @@
 name = "w11-2c2e979d0e"
 version = "0.1.0"
 requires-python = ">=3.10"
+description = "Native high-performance balanced K-way graph partitioner (C++17)"
+readme = "README.md"
+license = { text = "Proprietary" }
+authors = [{ name = "GSB task delivery" }]
+
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
