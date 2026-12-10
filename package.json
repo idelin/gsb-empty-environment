@@ -1,0 +1,8 @@
+{
+  "name": "w11-a4ddf0a4a4",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --experimental-strip-types --test"
+  }
+}
