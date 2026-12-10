@@ -1,0 +1,6 @@
+/Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5kcrJab7/workspace/build-clean/CMakeFiles/zstd_stream_decoder.dir
+/Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5kcrJab7/workspace/build-clean/CMakeFiles/zstd-frame-scan.dir
+/Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5kcrJab7/workspace/build-clean/CMakeFiles/zstd-stream-tests.dir
+/Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5kcrJab7/workspace/build-clean/CMakeFiles/test.dir
+/Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5kcrJab7/workspace/build-clean/CMakeFiles/edit_cache.dir
+/Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5kcrJab7/workspace/build-clean/CMakeFiles/rebuild_cache.dir

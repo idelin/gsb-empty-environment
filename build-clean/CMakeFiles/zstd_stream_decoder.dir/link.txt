@@ -1,0 +1,2 @@
+/Library/Developer/CommandLineTools/usr/bin/ar qc libzstd_stream_decoder.a CMakeFiles/zstd_stream_decoder.dir/src/zstd_stream_decoder.cpp.o CMakeFiles/zstd_stream_decoder.dir/src/zstd_block_size_analyzer.cpp.o
+/Library/Developer/CommandLineTools/usr/bin/ranlib libzstd_stream_decoder.a
