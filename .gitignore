@@ -1,0 +1,7 @@
+/build/
+/build-rel/
+/build-default/
+/*.log
+*.o
+*.a
+*.dSYM/
