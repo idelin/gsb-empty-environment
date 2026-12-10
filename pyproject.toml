@@ -2,3 +2,18 @@
 name = "w11-d651665244"
 version = "0.1.0"
 requires-python = ">=3.10"
+description = "Exact high-performance native Top-K inner-product / Euclidean retrieval for float32 vectors"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.setuptools]
+packages = ["fastknn"]
+
+[tool.setuptools.package-data]
+fastknn = ["_libfastknn.dylib", "_libfastknn.so", "knn_engine.c"]

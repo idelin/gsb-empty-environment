@@ -1,0 +1,71 @@
+rc=0
+q0: order_mismatch_vs_f32=0  order_mismatch_vs_f64=0  set_missing_vs_f64=0
+q1: order_mismatch_vs_f32=0  order_mismatch_vs_f64=0  set_missing_vs_f64=0
+q2 f32pos30 got idx 626548 ourval 38.3539963 | ref idx 26320 refval 38.3539925 gap 3.81e-06 ulp~0.0
+q2 f32pos31 got idx 26320 ourval 38.353981 | ref idx 626548 refval 38.3539848 gap 3.81e-06 ulp~0.0
+q2: order_mismatch_vs_f32=2  order_mismatch_vs_f64=0  set_missing_vs_f64=0
+q3: order_mismatch_vs_f32=0  order_mismatch_vs_f64=0  set_missing_vs_f64=0
+q4: order_mismatch_vs_f32=0  order_mismatch_vs_f64=0  set_missing_vs_f64=0
+q5: order_mismatch_vs_f32=0  order_mismatch_vs_f64=0  set_missing_vs_f64=0
+q6: order_mismatch_vs_f32=0  order_mismatch_vs_f64=0  set_missing_vs_f64=0
+q7: order_mismatch_vs_f32=0  order_mismatch_vs_f64=0  set_missing_vs_f64=0
+q8: order_mismatch_vs_f32=0  order_mismatch_vs_f64=0  set_missing_vs_f64=0
+q9: order_mismatch_vs_f32=0  order_mismatch_vs_f64=0  set_missing_vs_f64=0
+q10: order_mismatch_vs_f32=0  order_mismatch_vs_f64=0  set_missing_vs_f64=0
+q11: order_mismatch_vs_f32=0  order_mismatch_vs_f64=0  set_missing_vs_f64=0
+q12: order_mismatch_vs_f32=0  order_mismatch_vs_f64=0  set_missing_vs_f64=0
+q13: order_mismatch_vs_f32=0  order_mismatch_vs_f64=0  set_missing_vs_f64=0
+q14: order_mismatch_vs_f32=0  order_mismatch_vs_f64=0  set_missing_vs_f64=0
+q15 f64pos88 got 51437 (39.4869995) ref64 651973 (39.4870036056)
+q15 f64pos89 got 651973 (39.4869995) ref64 51437 (39.4869996018)
+q15: order_mismatch_vs_f32=0  order_mismatch_vs_f64=2  set_missing_vs_f64=0
+q16: order_mismatch_vs_f32=0  order_mismatch_vs_f64=0  set_missing_vs_f64=0
+q17: order_mismatch_vs_f32=0  order_mismatch_vs_f64=0  set_missing_vs_f64=0
+q18: order_mismatch_vs_f32=0  order_mismatch_vs_f64=0  set_missing_vs_f64=0
+q19: order_mismatch_vs_f32=0  order_mismatch_vs_f64=0  set_missing_vs_f64=0
+q20: order_mismatch_vs_f32=0  order_mismatch_vs_f64=0  set_missing_vs_f64=0
+q21: order_mismatch_vs_f32=0  order_mismatch_vs_f64=0  set_missing_vs_f64=0
+q22: order_mismatch_vs_f32=0  order_mismatch_vs_f64=0  set_missing_vs_f64=0
+q23: order_mismatch_vs_f32=0  order_mismatch_vs_f64=0  set_missing_vs_f64=0
+q24: order_mismatch_vs_f32=0  order_mismatch_vs_f64=0  set_missing_vs_f64=0
+q25: order_mismatch_vs_f32=0  order_mismatch_vs_f64=0  set_missing_vs_f64=0
+q26: order_mismatch_vs_f32=0  order_mismatch_vs_f64=0  set_missing_vs_f64=0
+q27: order_mismatch_vs_f32=0  order_mismatch_vs_f64=0  set_missing_vs_f64=0
+q28: order_mismatch_vs_f32=0  order_mismatch_vs_f64=0  set_missing_vs_f64=0
+q29: order_mismatch_vs_f32=0  order_mismatch_vs_f64=0  set_missing_vs_f64=0
+q30: order_mismatch_vs_f32=0  order_mismatch_vs_f64=0  set_missing_vs_f64=0
+q31: order_mismatch_vs_f32=0  order_mismatch_vs_f64=0  set_missing_vs_f64=0
+q32: order_mismatch_vs_f32=0  order_mismatch_vs_f64=0  set_missing_vs_f64=0
+q33: order_mismatch_vs_f32=0  order_mismatch_vs_f64=0  set_missing_vs_f64=0
+q34: order_mismatch_vs_f32=0  order_mismatch_vs_f64=0  set_missing_vs_f64=0
+q35: order_mismatch_vs_f32=0  order_mismatch_vs_f64=0  set_missing_vs_f64=0
+q36: order_mismatch_vs_f32=0  order_mismatch_vs_f64=0  set_missing_vs_f64=0
+q37: order_mismatch_vs_f32=0  order_mismatch_vs_f64=0  set_missing_vs_f64=0
+q38: order_mismatch_vs_f32=0  order_mismatch_vs_f64=0  set_missing_vs_f64=0
+q39: order_mismatch_vs_f32=0  order_mismatch_vs_f64=0  set_missing_vs_f64=0
+q40: order_mismatch_vs_f32=0  order_mismatch_vs_f64=0  set_missing_vs_f64=0
+q41: order_mismatch_vs_f32=0  order_mismatch_vs_f64=0  set_missing_vs_f64=0
+q42: order_mismatch_vs_f32=0  order_mismatch_vs_f64=0  set_missing_vs_f64=0
+q43: order_mismatch_vs_f32=0  order_mismatch_vs_f64=0  set_missing_vs_f64=0
+q44: order_mismatch_vs_f32=0  order_mismatch_vs_f64=0  set_missing_vs_f64=0
+q45: order_mismatch_vs_f32=0  order_mismatch_vs_f64=0  set_missing_vs_f64=0
+q46: order_mismatch_vs_f32=0  order_mismatch_vs_f64=0  set_missing_vs_f64=0
+q47: order_mismatch_vs_f32=0  order_mismatch_vs_f64=0  set_missing_vs_f64=0
+q48: order_mismatch_vs_f32=0  order_mismatch_vs_f64=0  set_missing_vs_f64=0
+q49: order_mismatch_vs_f32=0  order_mismatch_vs_f64=0  set_missing_vs_f64=0
+q50: order_mismatch_vs_f32=0  order_mismatch_vs_f64=0  set_missing_vs_f64=0
+q51: order_mismatch_vs_f32=0  order_mismatch_vs_f64=0  set_missing_vs_f64=0
+q52: order_mismatch_vs_f32=0  order_mismatch_vs_f64=0  set_missing_vs_f64=0
+q53: order_mismatch_vs_f32=0  order_mismatch_vs_f64=0  set_missing_vs_f64=0
+q54 f32pos42 got idx 701747 ourval 34.8662376 | ref idx 660793 refval 34.86623 gap 7.63e-06 ulp~0.0
+q54 f32pos43 got idx 660793 ourval 34.8662338 | ref idx 701747 refval 34.8662262 gap 7.63e-06 ulp~0.0
+q54: order_mismatch_vs_f32=2  order_mismatch_vs_f64=0  set_missing_vs_f64=0
+q55: order_mismatch_vs_f32=0  order_mismatch_vs_f64=0  set_missing_vs_f64=0
+q56: order_mismatch_vs_f32=0  order_mismatch_vs_f64=0  set_missing_vs_f64=0
+q57: order_mismatch_vs_f32=0  order_mismatch_vs_f64=0  set_missing_vs_f64=0
+q58: order_mismatch_vs_f32=0  order_mismatch_vs_f64=0  set_missing_vs_f64=0
+q59: order_mismatch_vs_f32=0  order_mismatch_vs_f64=0  set_missing_vs_f64=0
+q60: order_mismatch_vs_f32=0  order_mismatch_vs_f64=0  set_missing_vs_f64=0
+q61: order_mismatch_vs_f32=0  order_mismatch_vs_f64=0  set_missing_vs_f64=0
+q62: order_mismatch_vs_f32=0  order_mismatch_vs_f64=0  set_missing_vs_f64=0
+q63: order_mismatch_vs_f32=0  order_mismatch_vs_f64=0  set_missing_vs_f64=0

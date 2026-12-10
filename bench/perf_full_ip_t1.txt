@@ -1,0 +1,1 @@
+PERF backend=auto threads=1 metric=ip N=1000000 Q=100000 K=100 rc=0 time=154.284s 165.9 GFLOP/s extrap_Q100k=154.28s maxrss=675136MB
