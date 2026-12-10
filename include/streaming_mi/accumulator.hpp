@@ -1,0 +1,6 @@
+#ifndef STREAMING_MI_ACCUMULATOR_HPP
+#define STREAMING_MI_ACCUMULATOR_HPP
+
+#include "../streaming_mi.hpp"
+
+#endif  // STREAMING_MI_ACCUMULATOR_HPP
