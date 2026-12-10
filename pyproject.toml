@@ -1,0 +1,4 @@
+[project]
+name = "w11-ebf8150951"
+version = "0.1.0"
+requires-python = ">=3.10"
