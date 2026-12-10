@@ -2,3 +2,15 @@
 name = "w11_df208c5128"
 version = "0.1.0"
 edition = "2021"
+description = "Zero-dependency streaming transfer entropy with contiguous shard merging"
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "w11_df208c5128"
+path = "src/lib.rs"
+
+[profile.release]
+opt-level = 3
+codegen-units = 1
+lto = "thin"
+
