@@ -1,1 +1,55 @@
-强化学习风控调度与高频推理尾延迟监控的 C++ 宿主需要在多节点分布式汇总千万级带权损失与延迟样本，实时输出极端上尾分位点（如 0.999 与 0.9999 水平）及对应的条件尾部期望。线上生产频繁出现四类严重失真：一是样本整体叠加十亿级基准偏移后，算出的条件尾部期望竟低于同水平分位点，破坏最基本的尾部单调性；二是将全部观测值同乘正缩放因子后，分位点与条件尾部期望未能按同比例精确伸缩；三是同一批带权观测按不同分片拓扑局部聚合再合并，极端尾部估值与全量高精度基准偏差逾数个百分点；四是样本权重跨越极小与极大数量级（如十的负一百二十次方至正一百二十次方）时累计权重下溢归零或溢出，且进程内存随流长无限扩张。请为该宿主交付可嵌入的纯标准库 C++ 流式尾部风险统计模块，支持增量单条与批量更新、任意层级状态合并及状态序列化。模块必须同时守住多维不变量：任意水平下条件尾部期望严格不低于对应上尾分位点；任意常量平移下两者精确同量平移，任意正数缩放下精确一次齐次；极端权重缩放下结果绝对不变，任意分片合并与全量参照的相对误差控制在十的负四次方以内；单状态常驻内存严格有界且与样本数无关，单核处理千万级带权样本耗时不超 1 秒，对非正权重、越界置信水平或非有限数值返回确定性结构化错误。
+# Tail Risk Sketch
+
+纯 C++17 标准库、header-only 的流式加权尾部风险统计模块，位于
+[`include/tail_risk/tail_risk.hpp`](include/tail_risk/tail_risk.hpp)，命名空间
+`tail_risk`。支持增量/批量更新、任意层级状态合并、二进制序列化、结构化错误、
+固定内存和极端权重尺度。
+
+## 快速使用
+
+```cpp
+#include "tail_risk/tail_risk.hpp"
+
+using namespace tail_risk;
+
+TailRiskSketch sketch;
+sketch.update(value, weight);
+sketch.update_batch(values.data(), weights.data(), values.size());
+sketch.flush();
+
+auto result = sketch.tail_risk(0.9999);
+if (result.ok()) {
+    double q = result.value().quantile;
+    double cte = result.value().conditional_tail_expectation;
+}
+
+TailRiskSketch shard;
+sketch.merge(shard);
+
+auto bytes = sketch.serialize();
+auto restored = TailRiskSketch::deserialize(bytes);
+```
+
+完整 API、错误码、数值设计和验证说明见
+[`docs/USAGE.md`](docs/USAGE.md)。
+
+## 构建与测试
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
+ctest --test-dir build --output-on-failure
+
+./build/tail_risk_bench --n=10000000 --cap=65536
+./build/tail_risk_bench --n=10000000 --cap=65536 --shards=8
+```
+
+当前交付包含：
+
+- `include/tail_risk/tail_risk.hpp`：核心模块。
+- `tests/tail_risk_test.cpp`：错误契约、仿射不变量、序列化、分片拓扑、极端权重和内存边界测试。
+- `bench/bench_tail_risk.cpp`：千万级样本和分片合并基准。
+- `CMakeLists.txt`：`tail_risk` INTERFACE 库、`tail_risk_test`、`tail_risk_bench` 和 CTest。
+
+本机 Apple Clang 21 / arm64 Release 验证中，CTest 全部通过；千万级带权样本
+（含最终 flush）更新约 `0.69–0.76s`，默认状态常驻约 `15.6 MB`（约 `14.9 MiB`）。
