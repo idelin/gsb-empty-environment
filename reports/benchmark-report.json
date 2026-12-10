@@ -1,0 +1,9 @@
+{
+  "model": {"rows": 50000, "cols": 150000, "nnz": 1000000, "dense_columns": 4, "dense_nnz": 100000},
+  "memory": {"peak_rss_bytes": 409419776, "peak_rss_mib": 390.45},
+  "setup_seconds": 0.21,
+  "newton_steps": 20,
+  "newton_seconds": {"total": 1.01, "median": 0.05, "min": 0.04, "max": 0.12, "mean": 0.05},
+  "ipm": {"status": "optimal", "iterations": 26, "gap": 3.843629362185e-10, "primal_residual_inf": 2.469136006766e-13, "dual_residual_inf": 2.194462899143e-10, "objective": 47141.501631, "seconds": 3.419149},
+  "wall_seconds": 4.867860
+}
