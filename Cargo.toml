@@ -2,3 +2,16 @@
 name = "w11_697552d4e9"
 version = "0.1.0"
 edition = "2021"
+description = "Dependency-free streaming weighted geometric, harmonic, and arithmetic mean aggregator"
+license = "MIT OR Apache-2.0"
+readme = "README.md"
+
+[lib]
+name = "w11_697552d4e9"
+path = "src/lib.rs"
+
+[profile.release]
+opt-level = 3
+codegen-units = 1
+lto = "thin"
+panic = "unwind"
