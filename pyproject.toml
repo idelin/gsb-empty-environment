@@ -2,3 +2,12 @@
 name = "w10b2-3b6d82c208"
 version = "0.1.0"
 requires-python = ">=3.10"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
