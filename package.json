@@ -1,0 +1,16 @@
+{
+  "name": "viterbi-native",
+  "version": "1.0.0",
+  "description": "Exact batch Viterbi decoding with a native C Node-API accelerator and a pure-JS reference implementation.",
+  "main": "src/index.js",
+  "scripts": {
+    "build": "node scripts/build.js",
+    "test": "node --test test/correctness.test.js test/validation.test.js",
+    "bench": "node benchmark/bench.js",
+    "stress": "node benchmark/stress.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "MIT"
+}

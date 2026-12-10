@@ -2,3 +2,4 @@
 name = "w11-bc99afdf62"
 version = "0.1.0"
 requires-python = ">=3.10"
+description = "Exact batch Viterbi decoding with a native AArch64 NEON Node-API accelerator and a pure-JS reference."
