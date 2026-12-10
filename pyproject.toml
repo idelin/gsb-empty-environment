@@ -2,3 +2,26 @@
 name = "w11-1c4874cea7"
 version = "0.1.0"
 requires-python = ">=3.10"
+description = "Cross-shard GroupNorm and Weight Standardization alignment with numerical acceptance tests (CPU PyTorch)"
+dependencies = [
+    "torch>=2.0",
+]
+
+[project.optional-dependencies]
+test = [
+    "pytest>=7.0",
+]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["shard_align"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+markers = [
+    "slow: full 15-step matrix (selected by default)",
+]

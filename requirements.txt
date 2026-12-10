@@ -1,0 +1,5 @@
+# Pure-CPU tensor environment for the cross-shard alignment module.
+# Install the CPU wheel explicitly if needed, e.g.:
+#   pip install torch --index-url https://download.pytorch.org/whl/cpu
+torch>=2.0
+pytest>=7.0
