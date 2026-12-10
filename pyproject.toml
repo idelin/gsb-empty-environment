@@ -1,4 +1,27 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "w11-9e9eab76ae"
 version = "0.1.0"
 requires-python = ">=3.10"
+
+[tool.setuptools]
+py-modules = [
+    "attention_alignment",
+    "attention",
+    "bucket_attention",
+    "bucket_attention_alignment",
+    "bucketized_attention",
+    "central_bucket_attention",
+    "cross_shard_attention",
+    "cross_shard_bucket_attention",
+    "hash_attention",
+    "reference_bucket_attention",
+    "sharded_bucket_attention",
+    "solution",
+]
+
+[tool.setuptools.packages.find]
+include = ["w11_9e9eab76ae*"]
