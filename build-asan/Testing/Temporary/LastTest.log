@@ -1,0 +1,241 @@
+Start testing: Dec 11 01:56 CST
+----------------------------------------------------------
+1/12 Testing: unit_tests
+1/12 Test: unit_tests
+Command: "/Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5k9MIQ8i/workspace/build-asan/tar_stream_tests"
+Directory: /Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5k9MIQ8i/workspace/build-asan
+"unit_tests" start time: Dec 11 01:56 CST
+Output:
+----------------------------------------------------------
+tar_stream test suite: 16 cases
+[ RUN  ] test_basic_regular_entry
+[ DONE ] test_basic_regular_entry ok
+[ RUN  ] test_directory_symlink_hardlink
+[ DONE ] test_directory_symlink_hardlink ok
+[ RUN  ] test_dual_checksum_and_mismatch_offsets
+[ DONE ] test_dual_checksum_and_mismatch_offsets ok
+[ RUN  ] test_checksum_field_formats
+[ DONE ] test_checksum_field_formats ok
+[ RUN  ] test_base256_encoding
+[ DONE ] test_base256_encoding ok
+[ RUN  ] test_base256_overflow_rejected
+[ DONE ] test_base256_overflow_rejected ok
+[ RUN  ] test_pax_global_local_lifecycle_and_overrides
+[ DONE ] test_pax_global_local_lifecycle_and_overrides ok
+[ RUN  ] test_pax_syntax_errors
+[ DONE ] test_pax_syntax_errors ok
+[ RUN  ] test_pax_error_offset_after_preceding_entry
+[ DONE ] test_pax_error_offset_after_preceding_entry ok
+[ RUN  ] test_sparse_map_valid_and_reconstruction
+[ DONE ] test_sparse_map_valid_and_reconstruction ok
+[ RUN  ] test_sparse_map_errors
+[ DONE ] test_sparse_map_errors ok
+[ RUN  ] test_pax_zero_vs_eof_truncation
+[ DONE ] test_pax_zero_vs_eof_truncation ok
+[ RUN  ] test_security_policy_and_faithful_links
+[ DONE ] test_security_policy_and_faithful_links ok
+[ RUN  ] test_gnu_long_names
+[ DONE ] test_gnu_long_names ok
+[ RUN  ] test_randomized_differential_fuzz
+[ DONE ] test_randomized_differential_fuzz ok
+[ RUN  ] test_mutated_archives_are_chunk_stable
+[ DONE ] test_mutated_archives_are_chunk_stable ok
+checks=184 failures=0
+<end of output>
+Test time =   1.13 sec
+----------------------------------------------------------
+Test Passed.
+"unit_tests" end time: Dec 11 01:56 CST
+"unit_tests" time elapsed: 00:00:01
+----------------------------------------------------------
+
+2/12 Testing: stress_64m
+2/12 Test: stress_64m
+Command: "/Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5k9MIQ8i/workspace/build-asan/tar_stress" "--bytes" "67108864" "--chunk" "65536"
+Directory: /Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5k9MIQ8i/workspace/build-asan
+"stress_64m" start time: Dec 11 01:56 CST
+Output:
+----------------------------------------------------------
+entry: big-model-snapshot.bin size=67108864
+end-of-archive marker reached
+stress OK bytes=67108864 chunk=65536 elapsed_ms=276 throughput_mib_s=231.884 rss_max_mb=26
+<end of output>
+Test time =   0.36 sec
+----------------------------------------------------------
+Test Passed.
+"stress_64m" end time: Dec 11 01:56 CST
+"stress_64m" time elapsed: 00:00:00
+----------------------------------------------------------
+
+3/12 Testing: fuzz_stress
+3/12 Test: fuzz_stress
+Command: "/Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5k9MIQ8i/workspace/build-asan/tar_fuzz_stress" "--iterations" "20000" "--seed" "20261211"
+Directory: /Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5k9MIQ8i/workspace/build-asan
+"fuzz_stress" start time: Dec 11 01:56 CST
+Output:
+----------------------------------------------------------
+fuzz progress: 10000 iterations, 10000 inputs checked
+fuzz progress: 20000 iterations, 20000 inputs checked
+fuzz stress OK: 20000 inputs (seed=20261211)
+<end of output>
+Test time =   1.46 sec
+----------------------------------------------------------
+Test Passed.
+"fuzz_stress" end time: Dec 11 01:56 CST
+"fuzz_stress" time elapsed: 00:00:01
+----------------------------------------------------------
+
+4/12 Testing: generate_fixtures
+4/12 Test: generate_fixtures
+Command: "/Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5k9MIQ8i/workspace/build-asan/tar_gen_fixtures" "/Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5k9MIQ8i/workspace/build-asan/fixtures"
+Directory: /Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5k9MIQ8i/workspace/build-asan
+"generate_fixtures" start time: Dec 11 01:56 CST
+Output:
+----------------------------------------------------------
+fixture /Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5k9MIQ8i/workspace/build-asan/fixtures/pax_basic.tar (7168 bytes)
+fixture /Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5k9MIQ8i/workspace/build-asan/fixtures/sparse_map.tar (3072 bytes)
+fixture /Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5k9MIQ8i/workspace/build-asan/fixtures/sparse_realsize.tar (3072 bytes)
+fixture /Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5k9MIQ8i/workspace/build-asan/fixtures/ustar_basic.tar (2560 bytes)
+fixture /Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5k9MIQ8i/workspace/build-asan/fixtures/traversal_symlink.tar (1536 bytes)
+fixture /Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5k9MIQ8i/workspace/build-asan/fixtures/bad_checksum.tar (2048 bytes)
+fixture /Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5k9MIQ8i/workspace/build-asan/fixtures/pax_syntax.tar (2048 bytes)
+fixture /Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5k9MIQ8i/workspace/build-asan/fixtures/sparse_overlap.tar (3072 bytes)
+fixture /Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5k9MIQ8i/workspace/build-asan/fixtures/single_zero_block.tar (1536 bytes)
+fixture /Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5k9MIQ8i/workspace/build-asan/fixtures/sparse_negative.tar (3072 bytes)
+<end of output>
+Test time =   0.08 sec
+----------------------------------------------------------
+Test Passed.
+"generate_fixtures" end time: Dec 11 01:56 CST
+"generate_fixtures" time elapsed: 00:00:00
+----------------------------------------------------------
+
+5/12 Testing: cli_help
+5/12 Test: cli_help
+Command: "/Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5k9MIQ8i/workspace/build-asan/tar_dump" "--help"
+Directory: /Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5k9MIQ8i/workspace/build-asan
+"cli_help" start time: Dec 11 01:56 CST
+Output:
+----------------------------------------------------------
+usage: tar_dump ARCHIVE [--check|--list|--extract DIR] [--chunk N] [--byte] [--allow-unsafe]
+<end of output>
+Test time =   0.08 sec
+----------------------------------------------------------
+Test Passed.
+"cli_help" end time: Dec 11 01:56 CST
+"cli_help" time elapsed: 00:00:00
+----------------------------------------------------------
+
+6/12 Testing: cli_pax_basic
+6/12 Test: cli_pax_basic
+Command: "/Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5k9MIQ8i/workspace/build-asan/tar_dump" "/Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5k9MIQ8i/workspace/build-asan/fixtures/pax_basic.tar" "--chunk" "7" "--check"
+Directory: /Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5k9MIQ8i/workspace/build-asan
+"cli_pax_basic" start time: Dec 11 01:56 CST
+Output:
+----------------------------------------------------------
+OK entries=4 data_bytes=26 end_marker=1
+<end of output>
+Test time =   0.08 sec
+----------------------------------------------------------
+Test Passed.
+"cli_pax_basic" end time: Dec 11 01:56 CST
+"cli_pax_basic" time elapsed: 00:00:00
+----------------------------------------------------------
+
+7/12 Testing: cli_sparse_map
+7/12 Test: cli_sparse_map
+Command: "/Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5k9MIQ8i/workspace/build-asan/tar_dump" "/Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5k9MIQ8i/workspace/build-asan/fixtures/sparse_map.tar" "--chunk" "13" "--check"
+Directory: /Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5k9MIQ8i/workspace/build-asan
+"cli_sparse_map" start time: Dec 11 01:56 CST
+Output:
+----------------------------------------------------------
+OK entries=1 data_bytes=30 end_marker=1
+<end of output>
+Test time =   0.08 sec
+----------------------------------------------------------
+Test Passed.
+"cli_sparse_map" end time: Dec 11 01:56 CST
+"cli_sparse_map" time elapsed: 00:00:00
+----------------------------------------------------------
+
+8/12 Testing: cli_byte_feed
+8/12 Test: cli_byte_feed
+Command: "/Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5k9MIQ8i/workspace/build-asan/tar_dump" "/Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5k9MIQ8i/workspace/build-asan/fixtures/pax_basic.tar" "--byte" "--check"
+Directory: /Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5k9MIQ8i/workspace/build-asan
+"cli_byte_feed" start time: Dec 11 01:56 CST
+Output:
+----------------------------------------------------------
+OK entries=4 data_bytes=26 end_marker=1
+<end of output>
+Test time =   0.08 sec
+----------------------------------------------------------
+Test Passed.
+"cli_byte_feed" end time: Dec 11 01:56 CST
+"cli_byte_feed" time elapsed: 00:00:00
+----------------------------------------------------------
+
+9/12 Testing: cli_bad_checksum
+9/12 Test: cli_bad_checksum
+Command: "/Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5k9MIQ8i/workspace/build-asan/tar_dump" "/Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5k9MIQ8i/workspace/build-asan/fixtures/bad_checksum.tar" "--check"
+Directory: /Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5k9MIQ8i/workspace/build-asan
+"cli_bad_checksum" start time: Dec 11 01:56 CST
+Output:
+----------------------------------------------------------
+tar_stream: invalid_checksum at offset 0: header checksum mismatch (tried unsigned and signed octal sums)
+<end of output>
+Test time =   0.08 sec
+----------------------------------------------------------
+Test Passed.
+"cli_bad_checksum" end time: Dec 11 01:56 CST
+"cli_bad_checksum" time elapsed: 00:00:00
+----------------------------------------------------------
+
+10/12 Testing: cli_pax_syntax
+10/12 Test: cli_pax_syntax
+Command: "/Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5k9MIQ8i/workspace/build-asan/tar_dump" "/Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5k9MIQ8i/workspace/build-asan/fixtures/pax_syntax.tar" "--check"
+Directory: /Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5k9MIQ8i/workspace/build-asan
+"cli_pax_syntax" start time: Dec 11 01:56 CST
+Output:
+----------------------------------------------------------
+tar_stream: pax_syntax at offset 512: PAX record starts without a decimal length
+<end of output>
+Test time =   0.08 sec
+----------------------------------------------------------
+Test Passed.
+"cli_pax_syntax" end time: Dec 11 01:56 CST
+"cli_pax_syntax" time elapsed: 00:00:00
+----------------------------------------------------------
+
+11/12 Testing: cli_sparse_overlap
+11/12 Test: cli_sparse_overlap
+Command: "/Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5k9MIQ8i/workspace/build-asan/tar_dump" "/Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5k9MIQ8i/workspace/build-asan/fixtures/sparse_overlap.tar" "--check"
+Directory: /Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5k9MIQ8i/workspace/build-asan
+"cli_sparse_overlap" start time: Dec 11 01:56 CST
+Output:
+----------------------------------------------------------
+tar_stream: sparse_overlap at offset 536 (entry 'overlap.dat'): sparse map extents overlap
+<end of output>
+Test time =   0.08 sec
+----------------------------------------------------------
+Test Passed.
+"cli_sparse_overlap" end time: Dec 11 01:56 CST
+"cli_sparse_overlap" time elapsed: 00:00:00
+----------------------------------------------------------
+
+12/12 Testing: cli_single_zero
+12/12 Test: cli_single_zero
+Command: "/Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5k9MIQ8i/workspace/build-asan/tar_dump" "/Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5k9MIQ8i/workspace/build-asan/fixtures/single_zero_block.tar" "--check"
+Directory: /Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5k9MIQ8i/workspace/build-asan
+"cli_single_zero" start time: Dec 11 01:56 CST
+Output:
+----------------------------------------------------------
+tar_stream: truncated at offset 1536 (entry 'truncated-eof.txt'): archive truncated after a single zero block: the second end-of-archive zero block is missing
+<end of output>
+Test time =   0.08 sec
+----------------------------------------------------------
+Test Passed.
+"cli_single_zero" end time: Dec 11 01:56 CST
+"cli_single_zero" time elapsed: 00:00:00
+----------------------------------------------------------
+
+End testing: Dec 11 01:56 CST

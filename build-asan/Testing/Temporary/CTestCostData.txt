@@ -1,0 +1,13 @@
+unit_tests 3 0.376825
+stress_64m 3 0.11941
+generate_fixtures 3 0.0282094
+cli_help 3 0.0278628
+cli_pax_basic 3 0.0257458
+cli_sparse_map 3 0.0268837
+cli_byte_feed 3 0.0272672
+cli_bad_checksum 3 0.0263897
+cli_pax_syntax 3 0.0278736
+cli_sparse_overlap 3 0.0269606
+cli_single_zero 3 0.0260302
+fuzz_stress 2 0.727764
+---
