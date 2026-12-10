@@ -2,6 +2,16 @@
   "name": "w11-33f5f400b9",
   "private": true,
   "type": "module",
+  "main": "./index.ts",
+  "types": "./index.ts",
+  "exports": {
+    ".": "./index.ts",
+    "./src": "./src/index.ts",
+    "./src/index.ts": "./src/index.ts",
+    "./decoder": "./src/decoder.ts",
+    "./stream-decoder": "./src/stream-decoder.ts",
+    "./msgpack": "./src/msgpack.ts"
+  },
   "scripts": {
     "test": "node --experimental-strip-types --test"
   }
