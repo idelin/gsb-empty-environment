@@ -1,0 +1,21 @@
+# CMake and compiler artifacts
+/build/
+/build-*/
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+CTestTestfile.cmake
+compile_commands.json
+*.o
+*.obj
+*.a
+*.so
+*.dylib
+*.exe
+fm_fused_tests
+fm_bench
+
+# Editor and OS files
+.DS_Store
+*.swp
+*~
