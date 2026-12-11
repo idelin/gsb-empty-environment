@@ -1,0 +1,21 @@
+# CMake build trees
+/build/
+/build-*/
+/build-default/
+
+# Compiled artifacts
+*.o
+*.obj
+*.a
+*.so
+*.dylib
+*.exe
+/compile_commands.json
+
+# Local validation logs and generated binaries
+/*.log
+build-*/**/*.log
+build-default/**/*.bin
+build-release/**/*.rtps
+build-default/**/*.rtps
+build-default/**/*.bin
