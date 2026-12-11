@@ -1,0 +1,4 @@
+#ifndef GSEIGS_GENERALIZED_EIGENSOLVER_HPP
+#define GSEIGS_GENERALIZED_EIGENSOLVER_HPP
+#include "gseigs/gseigs.hpp"
+#endif
