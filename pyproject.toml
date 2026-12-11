@@ -2,3 +2,24 @@
 name = "w12-46ea8d8c61"
 version = "0.1.0"
 requires-python = ">=3.10"
+dependencies = ["torch"]
+
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+py-modules = [
+    "distributed_batch_norm",
+    "distributed_masked_batch_norm",
+    "masked_batch_norm",
+    "masked_batchnorm",
+    "masked_bn",
+    "masked_normalization",
+    "masked_sync_batch_norm",
+    "solution",
+    "sync_masked_batch_norm",
+]
+
+[tool.setuptools.packages.find]
+include = ["masked_norm*", "w12_46ea8d8c61*"]
