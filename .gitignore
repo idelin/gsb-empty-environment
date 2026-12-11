@@ -1,0 +1,20 @@
+# CMake and build outputs
+/build/
+/build-*/
+cmake-build-*/
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.dylib
+*.dSYM/
+
+# Editor and system files
+.DS_Store
+.idea/
+.vscode/
+
+# Temporary benchmark output
+*.tmp
+*.log
