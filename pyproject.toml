@@ -1,4 +1,15 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "w12-692269b7d9"
 version = "0.1.0"
 requires-python = ">=3.10"
+dependencies = []
+
+[tool.setuptools.packages.find]
+include = ["distributed_moco*"]
+
+[tool.setuptools]
+py-modules = ["moco", "moco_queue", "momentum_queue", "distributed_queue", "dmoco"]
