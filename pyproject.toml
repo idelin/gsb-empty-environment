@@ -2,3 +2,24 @@
 name = "w12-5ca9ec4818"
 version = "0.1.0"
 requires-python = ">=3.10"
+description = "CPU PyTorch distributed BF16 compute with FP32 master-weight stepping"
+
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+py-modules = [
+    "amp_distributed",
+    "bf16_distributed",
+    "bf16_master_weights",
+    "distributed_amp",
+    "distributed_mixed_precision",
+    "mixed_precision",
+    "mixed_precision_distributed",
+    "mixed_precision_step",
+    "solution",
+]
+
+[tool.setuptools.packages.find]
+include = ["mpdist*"]
