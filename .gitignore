@@ -1,0 +1,14 @@
+build/
+build-*/
+cmake-build-*/
+*.o
+*.obj
+*.a
+*.so
+*.dylib
+*.exe
+*.bin
+eigenvalues.txt
+eigenvectors.txt
+*.log
+.DS_Store
