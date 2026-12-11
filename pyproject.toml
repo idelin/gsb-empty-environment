@@ -2,3 +2,14 @@
 name = "w12-c48caacd61"
 version = "0.1.0"
 requires-python = ">=3.10"
+description = "Pure-CPU sharded AdamW for PyTorch with global clipping and loss scaling"
+
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["sharded_adamw*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
