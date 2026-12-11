@@ -1,0 +1,6 @@
+#ifndef GSB_PERSISTENT_HOMOLOGY_FORWARDING_HEADER_HPP
+#define GSB_PERSISTENT_HOMOLOGY_FORWARDING_HEADER_HPP
+
+#include "gsb/persistent_homology.hpp"
+
+#endif

@@ -1,0 +1,5 @@
+@PACKAGE_INIT@
+
+include("${CMAKE_CURRENT_LIST_DIR}/persistent_homologyTargets.cmake")
+
+check_required_components(persistent_homology)
