@@ -1,0 +1,19 @@
+Start testing: Dec 12 06:32 CST
+----------------------------------------------------------
+1/1 Testing: cnested_tests
+1/1 Test: cnested_tests
+Command: "/Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5kneYOHd/workspace/build2/cnested_tests"
+Directory: /Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5kneYOHd/workspace/build2
+"cnested_tests" start time: Dec 12 06:32 CST
+Output:
+----------------------------------------------------------
+checks=161 failures=0
+<end of output>
+Test time =   0.00 sec
+----------------------------------------------------------
+Test Passed.
+"cnested_tests" end time: Dec 12 06:32 CST
+"cnested_tests" time elapsed: 00:00:00
+----------------------------------------------------------
+
+End testing: Dec 12 06:32 CST

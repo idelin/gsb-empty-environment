@@ -1,0 +1,2 @@
+/Library/Developer/CommandLineTools/usr/bin/ar qc libcnested.a CMakeFiles/cnested.dir/src/nesting.cpp.o
+/Library/Developer/CommandLineTools/usr/bin/ranlib libcnested.a
