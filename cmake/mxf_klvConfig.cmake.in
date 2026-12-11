@@ -1,0 +1,5 @@
+@PACKAGE_INIT@
+
+include("${CMAKE_CURRENT_LIST_DIR}/mxf_klvTargets.cmake")
+
+check_required_components(mxf_klv)
