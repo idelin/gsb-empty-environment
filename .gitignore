@@ -1,0 +1,10 @@
+/build/
+/build-*/
+/cmake-build-*/
+*.o
+*.a
+*.dSYM/
+compile_commands.json
+*.raw
+*.jsonl
+*.log
