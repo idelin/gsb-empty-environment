@@ -1,0 +1,5 @@
+@PACKAGE_INIT@
+
+include("${CMAKE_CURRENT_LIST_DIR}/gsb_tensor_statsTargets.cmake")
+
+check_required_components(gsb_tensor_stats)

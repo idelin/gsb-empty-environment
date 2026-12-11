@@ -1,0 +1,12 @@
+# CMake build trees
+/build/
+/build-*/
+
+# Compiled diagnostics and temporary artifacts
+/debug/*.o
+/debug/*.out
+
+# Editor/OS files
+.DS_Store
+*.swp
+*.pyc
