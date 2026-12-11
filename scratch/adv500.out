@@ -1,0 +1,4 @@
+data_mb 524.288001 suffix b'!'
+elapsed 105.358378541001 hits [(4, 0, 524288001), (5, 0, 524288001)] count 2
+max_rss_mb 1031.578125
+throughput_mb_s 4.97623452695762

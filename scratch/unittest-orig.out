@@ -1,0 +1,48 @@
+test_adversarial_missing_terminator_is_fast_and_exact (tests.test_scanner.ScannerSemanticsTests.test_adversarial_missing_terminator_is_fast_and_exact) ... Traceback (most recent call last):
+  File "<frozen runpy>", line 198, in _run_module_as_main
+  File "<frozen runpy>", line 88, in _run_code
+  File "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/primary-runtime/dependencies/python/lib/python3.12/unittest/__main__.py", line 18, in <module>
+    main(module=None)
+  File "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/primary-runtime/dependencies/python/lib/python3.12/unittest/main.py", line 105, in __init__
+    self.runTests()
+  File "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/primary-runtime/dependencies/python/lib/python3.12/unittest/main.py", line 281, in runTests
+    self.result = testRunner.run(self.test)
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/primary-runtime/dependencies/python/lib/python3.12/unittest/runner.py", line 240, in run
+    test(result)
+  File "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/primary-runtime/dependencies/python/lib/python3.12/unittest/suite.py", line 84, in __call__
+    return self.run(*args, **kwds)
+           ^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/primary-runtime/dependencies/python/lib/python3.12/unittest/suite.py", line 122, in run
+    test(result)
+  File "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/primary-runtime/dependencies/python/lib/python3.12/unittest/suite.py", line 84, in __call__
+    return self.run(*args, **kwds)
+           ^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/primary-runtime/dependencies/python/lib/python3.12/unittest/suite.py", line 122, in run
+    test(result)
+  File "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/primary-runtime/dependencies/python/lib/python3.12/unittest/suite.py", line 84, in __call__
+    return self.run(*args, **kwds)
+           ^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/primary-runtime/dependencies/python/lib/python3.12/unittest/suite.py", line 122, in run
+    test(result)
+  File "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/primary-runtime/dependencies/python/lib/python3.12/unittest/case.py", line 690, in __call__
+    return self.run(*args, **kwds)
+           ^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/primary-runtime/dependencies/python/lib/python3.12/unittest/case.py", line 634, in run
+    self._callTestMethod(testMethod)
+  File "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/primary-runtime/dependencies/python/lib/python3.12/unittest/case.py", line 589, in _callTestMethod
+    if method() is not None:
+       ^^^^^^^^
+  File "/Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5kneYBIm/workspace/tests/test_scanner.py", line 123, in test_adversarial_missing_terminator_is_fast_and_exact
+    actual = solution.scan_rules(rules, data)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5kneYBIm/workspace/solution.py", line 1062, in scan_rules
+    return scanner.scan(data)
+           ^^^^^^^^^^^^^^^^^^
+  File "/Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5kneYBIm/workspace/solution.py", line 1035, in scan
+    direct_hits = self._scan_direct_group(group, payload)
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5kneYBIm/workspace/solution.py", line 880, in _scan_direct_group
+    for match in group.regex.finditer(data)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^
+KeyboardInterrupt

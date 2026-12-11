@@ -1,0 +1,15 @@
+test_adversarial_missing_terminator_is_fast_and_exact (tests.test_scanner.ScannerSemanticsTests.test_adversarial_missing_terminator_is_fast_and_exact) ... ok
+test_basic_order_and_tuple_layout (tests.test_scanner.ScannerSemanticsTests.test_basic_order_and_tuple_layout) ... ok
+test_binary_nul_and_high_bytes (tests.test_scanner.ScannerSemanticsTests.test_binary_nul_and_high_bytes) ... ok
+test_buffer_inputs (tests.test_scanner.ScannerSemanticsTests.test_buffer_inputs) ... ok
+test_classes_alternation_wildcard_and_quantifiers (tests.test_scanner.ScannerSemanticsTests.test_classes_alternation_wildcard_and_quantifiers) ... ok
+test_duplicate_rules_share_group_and_emit_all_ids (tests.test_scanner.ScannerSemanticsTests.test_duplicate_rules_share_group_and_emit_all_ids) ... ok
+test_empty_data_and_empty_patterns (tests.test_scanner.ScannerSemanticsTests.test_empty_data_and_empty_patterns) ... ok
+test_empty_rule_set (tests.test_scanner.ScannerSemanticsTests.test_empty_rule_set) ... ok
+test_overlap_zero_length_and_same_position_alternatives (tests.test_scanner.ScannerSemanticsTests.test_overlap_zero_length_and_same_position_alternatives) ... ok
+test_reused_scanner_does_not_accumulate_results (tests.test_scanner.ScannerSemanticsTests.test_reused_scanner_does_not_accumulate_results) ... ok
+
+----------------------------------------------------------------------
+Ran 10 tests in 0.057s
+
+OK

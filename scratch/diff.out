@@ -1,0 +1,66 @@
+ok hand-0 hits 76
+ok hand-1 hits 13
+ok hand-2 hits 13
+ok hand-3 hits 518
+ok hand-4 hits 9
+ok hand-5 hits 0
+ok hand-6 hits 1
+ok hand-7 hits 1
+ok hand-8 hits 4
+ok fuzz-0 hits 270
+ok fuzz-1 hits 0
+ok fuzz-2 hits 219
+ok fuzz-3 hits 243
+ok fuzz-4 hits 28
+ok fuzz-5 hits 50
+ok fuzz-6 hits 20
+ok fuzz-7 hits 47
+ok fuzz-8 hits 160
+ok fuzz-9 hits 20
+ok fuzz-10 hits 10
+ok fuzz-11 hits 119
+ok fuzz-12 hits 430
+ok fuzz-13 hits 241
+ok fuzz-14 hits 10
+ok fuzz-15 hits 18
+ok fuzz-16 hits 70
+ok fuzz-17 hits 116
+ok fuzz-18 hits 2
+ok fuzz-19 hits 296
+ok fuzz-20 hits 39
+ok fuzz-21 hits 12
+ok fuzz-22 hits 22
+ok fuzz-23 hits 12
+ok fuzz-24 hits 14
+ok fuzz-25 hits 72
+ok fuzz-26 hits 0
+ok fuzz-27 hits 250
+ok fuzz-28 hits 36
+ok fuzz-29 hits 268
+ok fuzz-30 hits 7
+ok fuzz-31 hits 65
+ok fuzz-32 hits 2
+ok fuzz-33 hits 247
+ok fuzz-34 hits 0
+ok fuzz-35 hits 66
+ok fuzz-36 hits 66
+ok fuzz-37 hits 246
+ok fuzz-38 hits 65
+ok fuzz-39 hits 58
+ok fuzz-40 hits 523
+ok fuzz-41 hits 272
+ok fuzz-42 hits 73
+ok fuzz-43 hits 51
+Traceback (most recent call last):
+  File "/Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5kneYBIm/workspace/scratch/diff_test.py", line 119, in <module>
+    data = bytes(rng.choice(alphabet) for _ in range(data_len))
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5kneYBIm/workspace/scratch/diff_test.py", line 23, in check
+    fallback = solution.scan_rules(rules, data, use_native=False)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5kneYBIm/workspace/solution.py", line 827, in scan_rules
+    
+  File "/Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5kneYBIm/workspace/solution.py", line 801, in scan
+    group_by_key: dict[tuple[bytes, int], int] = {}
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+KeyboardInterrupt

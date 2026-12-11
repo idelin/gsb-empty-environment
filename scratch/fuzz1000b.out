@@ -1,0 +1,87 @@
+trial 0 ok
+skip reference-timeout trial 5
+trial 25 ok
+trial 50 ok
+skip reference-timeout trial 64
+trial 75 ok
+trial 100 ok
+trial 125 ok
+trial 150 ok
+skip reference-timeout trial 173
+trial 175 ok
+skip reference-timeout trial 186
+skip reference-timeout trial 188
+trial 200 ok
+skip reference-timeout trial 221
+trial 225 ok
+trial 250 ok
+trial 275 ok
+skip reference-timeout trial 276
+skip reference-timeout trial 284
+trial 300 ok
+trial 325 ok
+skip reference-timeout trial 335
+skip reference-timeout trial 341
+trial 350 ok
+trial 375 ok
+skip reference-timeout trial 380
+trial 400 ok
+skip reference-timeout trial 407
+trial 425 ok
+skip reference-timeout trial 431
+skip reference-timeout trial 446
+trial 450 ok
+skip reference-timeout trial 451
+skip reference-timeout trial 470
+skip reference-timeout trial 475
+skip reference-timeout trial 486
+skip reference-timeout trial 494
+trial 500 ok
+skip reference-timeout trial 505
+skip reference-timeout trial 522
+trial 525 ok
+trial 550 ok
+skip reference-timeout trial 565
+trial 575 ok
+skip reference-timeout trial 580
+/Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5kneYBIm/workspace/scratch/diff_fuzz_more.py:90: FutureWarning: Possible set difference at position 2
+  re.compile(pattern)
+trial 600 ok
+skip reference-timeout trial 623
+trial 625 ok
+skip reference-timeout trial 634
+skip reference-timeout trial 637
+skip reference-timeout trial 643
+trial 650 ok
+skip reference-timeout trial 668
+trial 675 ok
+skip reference-timeout trial 684
+skip reference-timeout trial 691
+trial 700 ok
+skip reference-timeout trial 702
+trial 725 ok
+/Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5kneYBIm/workspace/scratch/diff_fuzz_more.py:90: FutureWarning: Possible set difference at position 41
+  re.compile(pattern)
+skip reference-timeout trial 745
+trial 750 ok
+skip reference-timeout trial 752
+trial 775 ok
+skip reference-timeout trial 794
+trial 800 ok
+skip reference-timeout trial 818
+trial 825 ok
+trial 850 ok
+skip reference-timeout trial 853
+skip reference-timeout trial 854
+skip reference-timeout trial 867
+skip reference-timeout trial 871
+trial 875 ok
+skip reference-timeout trial 884
+trial 900 ok
+trial 925 ok
+skip reference-timeout trial 939
+trial 950 ok
+trial 975 ok
+skip reference-timeout trial 985
+skip reference-timeout trial 999
+FUZZ DIFFERENTIAL PASSED
