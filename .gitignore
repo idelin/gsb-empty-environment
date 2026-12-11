@@ -1,0 +1,11 @@
+/build/
+/cmake-build-*/
+*.o
+*.obj
+*.a
+*.so
+*.dylib
+*.exe
+gsb_property_tests
+gsb_bench
+gsb_cli
