@@ -1,0 +1,12 @@
+DATA_LOOP
+_FOO.BAR 1
+LOOP_
+_Foo.Bar
+_Baz
+1 alpha
+2 'beta value'
+3 .
+4 ?
+SAVE_FRAME
+_frame.tag x
+save_
