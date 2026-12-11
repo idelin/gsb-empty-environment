@@ -1,0 +1,9 @@
+/build/
+/build-*/
+/cmake-build-*/
+*.o
+*.obj
+*.a
+*.dSYM/
+.DS_Store
+compile_commands.json
