@@ -2,3 +2,20 @@
 name = "w12-9694288627"
 version = "0.1.0"
 requires-python = ">=3.10"
+
+[build-system]
+requires = ["setuptools"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["hybrid_sparse_embedding"]
+py-modules = [
+    "hybrid_embedding_bag",
+    "hybrid_embedding",
+    "hybrid_sharded_embedding",
+    "hybrid_sharded_embedding_bag",
+    "mixed_sharded_embedding",
+    "sharded_embedding",
+    "sharded_embedding_bag",
+    "solution",
+]
