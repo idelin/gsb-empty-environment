@@ -1,0 +1,9 @@
+/build/
+/build-*/
+*.o
+*.obj
+*.a
+*.lib
+*.dSYM/
+compile_commands.json
+.cache/
