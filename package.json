@@ -1,0 +1,8 @@
+{
+  "name": "w12-6094964be7",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --experimental-strip-types --test"
+  }
+}
