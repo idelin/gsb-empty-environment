@@ -1,0 +1,11 @@
+/Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5kneYx2z/workspace/build2/CMakeFiles/roofskel.dir
+/Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5kneYx2z/workspace/build2/CMakeFiles/roofskel_cli.dir
+/Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5kneYx2z/workspace/build2/CMakeFiles/roofskel_benchmark.dir
+/Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5kneYx2z/workspace/build2/CMakeFiles/roofskel_tests.dir
+/Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5kneYx2z/workspace/build2/CMakeFiles/test.dir
+/Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5kneYx2z/workspace/build2/CMakeFiles/edit_cache.dir
+/Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5kneYx2z/workspace/build2/CMakeFiles/rebuild_cache.dir
+/Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5kneYx2z/workspace/build2/CMakeFiles/list_install_components.dir
+/Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5kneYx2z/workspace/build2/CMakeFiles/install.dir
+/Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5kneYx2z/workspace/build2/CMakeFiles/install/local.dir
+/Users/delin/git/Pair-wise-GSB/workbench/data/season-20261109/artifacts/reczz28j5kneYx2z/workspace/build2/CMakeFiles/install/strip.dir

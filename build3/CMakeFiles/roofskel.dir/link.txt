@@ -1,0 +1,2 @@
+/Library/Developer/CommandLineTools/usr/bin/ar qc libroofskel.a CMakeFiles/roofskel.dir/src/straight_skeleton.cpp.o
+/Library/Developer/CommandLineTools/usr/bin/ranlib libroofskel.a
